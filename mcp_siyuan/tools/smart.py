@@ -151,24 +151,20 @@ async def get_backlinks(id: str) -> list[Backlink]:
     Args:
         id: The block or document ID to find references to.
     """
-    _sanitize(id)
-    data = await sy.call("/api/ref/getBacklink", id=id)
-    if not data:
-        return []
-    backlinks = data.get("backlinks", [])
-    results: list[Backlink] = []
-    for bl in backlinks:
-        doc_title = bl.get("name", "")
-        for block in bl.get("backlinks", []):
-            results.append(Backlink(
-                id=block.get("id", ""),
-                content=block.get("content", ""),
-                type=block.get("type", ""),
-                hpath=block.get("hPath", ""),
-                box=block.get("box", ""),
-                doc_title=doc_title,
-            ))
-    return results
+    safe_id = _sanitize(id)
+    stmt = (
+        f"SELECT DISTINCT b.id, b.content, b.type, b.hpath, b.box, b.updated, "
+        f"d.content AS doc_title "
+        f"FROM refs r JOIN blocks b ON b.id = r.block_id "
+        f"LEFT JOIN blocks d ON d.id = b.root_id "
+        f"WHERE r.def_block_id = '{safe_id}' OR r.def_block_root_id = '{safe_id}' "
+        f"ORDER BY b.updated DESC LIMIT 200"
+    )
+    data = await sy.call("/api/query/sql", stmt=stmt)
+    return [
+        Backlink(**{k: r.get(k) or "" for k in ("id", "content", "type", "hpath", "box", "doc_title")})
+        for r in (data if isinstance(data, list) else [])
+    ]
 
 
 async def get_tags() -> list[TagCount]:
@@ -176,24 +172,12 @@ async def get_tags() -> list[TagCount]:
 
     Useful for discovering how content is organized and finding tag-based entry points.
     """
-    data = await sy.call("/api/tag/getTag")
-    if not data:
-        return []
-    tags = data.get("tags", [])
-
-    def _flatten(tag_list: list, prefix: str = "") -> list[TagCount]:
-        results: list[TagCount] = []
-        for t in tag_list:
-            label = t.get("label", "")
-            full = f"{prefix}/{label}" if prefix else label
-            count = t.get("count", 0)
-            results.append(TagCount(tag=full, count=count))
-            children = t.get("tags", [])
-            if children:
-                results.extend(_flatten(children, full))
-        return results
-
-    return _flatten(tags)
+    stmt = (
+        f"SELECT content AS tag, COUNT(*) AS count FROM spans "
+        f"WHERE type IN ({_TAG_TYPES_SQL}) GROUP BY content ORDER BY count DESC, tag LIMIT 1000"
+    )
+    data = await sy.call("/api/query/sql", stmt=stmt)
+    return [TagCount(**row) for row in (data if isinstance(data, list) else [])]
 
 
 # Span types SiYuan uses for an inline tag. Legacy content uses the bare
@@ -205,6 +189,7 @@ async def get_tags() -> list[TagCount]:
 # a blind LIKE '%tag%' so we never catch an unrelated future span type whose
 # name merely contains "tag".
 _TAG_SPAN_TYPES = ("tag", "textmark tag", "textmark em tag")
+_TAG_TYPES_SQL = ", ".join(f"'{t}'" for t in _TAG_SPAN_TYPES)
 
 
 async def search_by_tag(tag: str) -> list[TaggedBlock]:
@@ -220,12 +205,11 @@ async def search_by_tag(tag: str) -> list[TaggedBlock]:
         tag: The tag to search for (without #). e.g. 'porsche', 'wishlist'.
     """
     safe_tag = _sanitize(tag)
-    type_list = ", ".join(f"'{t}'" for t in _TAG_SPAN_TYPES)
     stmt = (
         f"SELECT blocks.id, blocks.content, blocks.type, blocks.box, "
         f"blocks.hpath, blocks.updated "
         f"FROM spans INNER JOIN blocks ON spans.block_id = blocks.id "
-        f"WHERE spans.type IN ({type_list}) AND spans.content = '{safe_tag}' "
+        f"WHERE spans.type IN ({_TAG_TYPES_SQL}) AND spans.content = '{safe_tag}' "
         f"ORDER BY blocks.updated DESC LIMIT 50"
     )
     data = await sy.call("/api/query/sql", stmt=stmt)

@@ -9,6 +9,7 @@ from fastmcp.exceptions import ToolError
 from pydantic import Field
 
 from mcp_siyuan.client import sy
+from mcp_siyuan.config import settings
 from mcp_siyuan.models import BlockInfo, NotebookInfo, SearchHit, SqlRow
 
 _ALLOWED_STMT_RE = re.compile(r"^\s*SELECT\b", re.IGNORECASE)
@@ -79,8 +80,13 @@ async def get_document(
         id: The document block ID.
         max_length: Maximum characters to return (default 65536, max 524288). Content exceeding this is truncated.
     """
-    data = await sy.call("/api/export/exportMdContent", id=id)
-    content = data.get("content", "") if data else ""
+    if settings.siyuan_notebook is None:
+        data = await sy.call("/api/export/exportMdContent", id=id)
+        content = data.get("content", "") if data else ""
+    else:  # the export renders embeds and refs from other notebooks; the source does not
+        data = await sy.call("/api/block/getBlockKramdown", id=id)
+        content = _IAL_RE.sub("", (data or {}).get("kramdown") or "")
+        content = re.sub(r"\n\s*\n+", "\n\n", content).strip()
     if len(content) > max_length:
         content = content[:max_length] + f"\n\n[... truncated at {max_length} chars]"
     return content

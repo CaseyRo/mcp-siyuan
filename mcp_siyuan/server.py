@@ -112,6 +112,18 @@ blog/long-form writing -> writings.
 Single-replica: in-process idempotency + diag caches assume one instance.
 """
 
+_SCOPED_INSTRUCTIONS = """\
+This server is limited to ONE notebook: `siyuan_list_notebooks` returns it. Ids, searches and
+writes outside it are refused. There is no SQL tool, notebook management or PDF export here;
+use the search, tag, list and outline tools below instead.
+
+"""
+# Not offered when SIYUAN_NOTEBOOK is set. scope.py is what enforces the limit.
+_WORKSPACE_ONLY = {"sql_query", "create_notebook", "rename_notebook", "remove_notebook", "export_pdf"}
+_scoped = settings.siyuan_notebook is not None
+if _scoped:
+    _INSTRUCTIONS = _SCOPED_INSTRUCTIONS + _INSTRUCTIONS
+
 mcp = FastMCP(
     "mcp-siyuan",
     instructions=_INSTRUCTIONS,
@@ -124,7 +136,7 @@ mcp = FastMCP(
         ),
     ],
 )
-mcp.add_middleware(UsageMiddleware("siyuan"))
+mcp.add_middleware(UsageMiddleware("siyuan-scoped" if _scoped else "siyuan"))
 
 
 def _register(
@@ -143,6 +155,8 @@ def _register(
     to True. The traced_tool wrapper preserves the wrapped signature, so FastMCP
     still introspects the real parameters and (where present) the ``ctx`` arg.
     """
+    if _scoped and func.__name__ in _WORKSPACE_ONLY:
+        return
     annotations = ToolAnnotations(
         title=title,
         read_only_hint=read_only,
@@ -249,9 +263,9 @@ def schema_resource() -> str:
     mime_type="application/json",
     tags={"reference"},
 )
-async def notebooks_resource() -> list[dict]:
+async def notebooks_resource() -> str:
     """Live notebook catalog so the model resolves IDs without a tool call."""
-    return await list_notebooks()
+    return json.dumps([n.model_dump() for n in await list_notebooks()])
 
 
 @mcp.resource(

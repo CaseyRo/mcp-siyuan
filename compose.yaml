@@ -31,6 +31,35 @@ services:
     networks:
       - siyuan-cluster_default
 
+  # The same server limited to one notebook (mcp_siyuan/scope.py), with its own key.
+  # Off unless the stack environment sets COMPOSE_PROFILES=scoped. Without a valid
+  # SCOPED_NOTEBOOK or SCOPED_MCP_API_KEY it refuses to start.
+  mcp-siyuan-scoped:
+    profiles: [scoped]
+    build: .
+    restart: unless-stopped
+    init: true
+    ports:
+      - "${BIND_IP:?set BIND_IP (tailnet IP) in the stack environment}:8015:8000"
+    environment:
+      - TRANSPORT=http
+      - HOST=0.0.0.0
+      - SIYUAN_URL=http://siyuan:6806
+      - SIYUAN_TOKEN=${SIYUAN_TOKEN:-}
+      - SIYUAN_NOTEBOOK=${SCOPED_NOTEBOOK:-}
+      - MCP_API_KEY=${SCOPED_MCP_API_KEY:-}
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - siyuan-cluster_default
+
 volumes:
   fastmcp-data:
 

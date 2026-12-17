@@ -197,7 +197,12 @@ All configuration is via environment variables. `mcp_siyuan/config.py` parses th
 |----------|---------|-------|
 | `SIYUAN_URL` | `http://siyuan:6806` | Kernel endpoint. Must be `http://` or `https://`. The default assumes the sidecar pattern with the SiYuan container reachable on the same Docker network. |
 | `SIYUAN_TOKEN` | *(empty)* | API token from SiYuan settings. The server warns at startup if unset; calls will be unauthenticated. |
+| `SIYUAN_NOTEBOOK` | *(unset)* | Limit the server to one notebook id, see below. Set but empty or malformed: the server refuses to start. |
 | `UPSTREAM_PROBE_INTERVAL` | `30` | Seconds the `/health` probe result is cached. |
+
+### One notebook only
+
+Set `SIYUAN_NOTEBOOK` to give a client one notebook and nothing else. `mcp_siyuan/scope.py` checks every kernel call, deny by default: an id, notebook or reference outside it is refused, queries only see that notebook's rows, and search results are filtered. `siyuan_sql_query`, the notebook create/rename/remove tools and `siyuan_export_pdf` are not offered, and `siyuan_get_document` returns the document source, because SiYuan's export renders embedded queries and references from other notebooks. Run it as a second instance with its own `MCP_API_KEY` (the `scoped` profile in `compose.yaml`).
 
 ### Server transport
 
