@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import warnings
 from typing import Any, Literal
 from urllib.parse import urlparse
@@ -17,6 +18,9 @@ class Settings(BaseSettings):
     # SiYuan kernel connection
     siyuan_url: str = "http://siyuan:6806"
     siyuan_token: SecretStr = SecretStr("")
+    # Limit the server to one notebook (see scope.py). Set but empty or malformed
+    # refuses to start, so a missing variable never opens the whole workspace.
+    siyuan_notebook: str | None = None
 
     # Server transport
     transport: Literal["stdio", "http"] = "stdio"
@@ -48,6 +52,13 @@ class Settings(BaseSettings):
             raise ValueError("SIYUAN_URL must use http or https scheme")
         if not parsed.hostname:
             raise ValueError("SIYUAN_URL must have a hostname")
+        return v
+
+    @field_validator("siyuan_notebook")
+    @classmethod
+    def validate_siyuan_notebook(cls, v: str | None) -> str | None:
+        if v is not None and not re.fullmatch(r"\d{14}-[a-z0-9]{7}", v):
+            raise ValueError("SIYUAN_NOTEBOOK must be a notebook id (or unset for the whole workspace)")
         return v
 
     def model_post_init(self, __context: Any) -> None:

@@ -118,24 +118,16 @@ async def test_find_tasks_scoped_to_notebook(mock_sy):
 
 @pytest.mark.asyncio
 async def test_get_backlinks(mock_sy):
-    """get_backlinks returns referencing blocks with doc_title."""
+    """get_backlinks reads the refs table; kernel 3.9 answers /api/ref/getBacklink with nothing."""
     from mcp_siyuan.tools.smart import get_backlinks
 
-    mock_sy.call.return_value = {
-        "backlinks": [
-            {
-                "name": "Notes Document",
-                "backlinks": [
-                    {"id": "b1", "content": "See also [[doc]]", "type": "p", "hPath": "/notes", "box": "nb1"},
-                    {"id": "b2", "content": "Related: [[doc]]", "type": "p", "hPath": "/research", "box": "nb1"},
-                ]
-            }
-        ]
-    }
+    mock_sy.call.return_value = [
+        {"id": "b1", "content": "see this", "type": "p", "hpath": "/A", "box": "nb", "doc_title": "A"},
+        {"id": "b2", "content": "and this", "type": "p", "hpath": "/B", "box": "nb", "doc_title": None},
+    ]
     result = await get_backlinks(id="doc1")
-    assert len(result) == 2
-    assert result[0].content == "See also [[doc]]"
-    assert result[0].doc_title == "Notes Document"
+    assert [(r.id, r.doc_title) for r in result] == [("b1", "A"), ("b2", "")]
+    assert "FROM refs" in mock_sy.call.call_args.kwargs["stmt"]
 
 
 @pytest.mark.asyncio
@@ -143,30 +135,18 @@ async def test_get_backlinks_empty(mock_sy):
     """get_backlinks returns empty list when no refs."""
     from mcp_siyuan.tools.smart import get_backlinks
 
-    mock_sy.call.return_value = {"backlinks": []}
-    result = await get_backlinks(id="orphan")
-    assert result == []
+    mock_sy.call.return_value = []
+    assert await get_backlinks(id="orphan") == []
 
 
 @pytest.mark.asyncio
 async def test_get_tags(mock_sy):
-    """get_tags flattens nested tag tree."""
+    """get_tags counts tag spans; nested tags keep their full path."""
     from mcp_siyuan.tools.smart import get_tags
 
-    mock_sy.call.return_value = {
-        "tags": [
-            {"label": "cars", "count": 5, "tags": [
-                {"label": "porsche", "count": 3, "tags": []},
-            ]},
-            {"label": "wishlist", "count": 2, "tags": []},
-        ]
-    }
+    mock_sy.call.return_value = [{"tag": "work/cdit", "count": 3}, {"tag": "home", "count": 1}]
     result = await get_tags()
-    assert len(result) == 3
-    flat = {(t.tag, t.count) for t in result}
-    assert ("cars", 5) in flat
-    assert ("cars/porsche", 3) in flat
-    assert ("wishlist", 2) in flat
+    assert [(t.tag, t.count) for t in result] == [("work/cdit", 3), ("home", 1)]
 
 
 @pytest.mark.asyncio

@@ -168,5 +168,15 @@ class SiYuanClient:
             await self._http.aclose()
 
 
+def _make_client() -> SiYuanClient:
+    if settings.siyuan_notebook is None:
+        return SiYuanClient()
+    from mcp_siyuan.scope import (
+        ScopedSiYuanClient,  # it subclasses this module's client
+    )
+
+    return ScopedSiYuanClient(settings.siyuan_notebook)
+
+
 # Module-level singleton used by tools.
-sy = SiYuanClient()
+sy = _make_client()
