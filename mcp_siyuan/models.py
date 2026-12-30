@@ -99,6 +99,7 @@ class SearchHit(BaseModel):
     root_id: str = ""
     box: str = ""
     hpath: str = ""
+    updated: str = ""
     error: str | None = None
 
 
@@ -129,21 +130,6 @@ class RecentDoc(BaseModel):
     box: str = ""
     hpath: str = ""
     updated: str = ""
-    error: str | None = None
-
-
-class TaskItem(BaseModel):
-    """One row of ``find_tasks`` (task list-item with parent doc title)."""
-
-    model_config = _ALLOW
-
-    id: str = ""
-    content: str = ""
-    box: str = ""
-    hpath: str = ""
-    root_id: str = ""
-    updated: str = ""
-    doc_title: str | None = None
     error: str | None = None
 
 
@@ -226,20 +212,6 @@ class OutlineHeading(BaseModel):
     content: str = ""
     level: str = ""
     sort: int = 0
-    error: str | None = None
-
-
-class CaptureTaskResult(BaseModel):
-    """Return shape of ``capture_task`` (success or ``{"error": ...}``)."""
-
-    model_config = _ALLOW
-
-    ok: bool = False
-    daily_note_id: str | None = None
-    notebook: str | None = None
-    task: str | None = None
-    # Id of the appended task block (the kernel's DOM echo is not returned).
-    id: str | None = None
     error: str | None = None
 
 

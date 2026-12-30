@@ -61,7 +61,7 @@ All tools are exposed under the `siyuan_` prefix at the portal (e.g., `siyuan_li
 | `siyuan_list_notebooks` | List all notebooks in the SiYuan workspace. |
 | `siyuan_sql_query` | Execute a read-only SQL SELECT against SiYuan's internal database. |
 | `siyuan_get_document` | Get a document's markdown content by its block ID. |
-| `siyuan_search` | Quick full-text search across all SiYuan content (no surrounding context). |
+| `siyuan_search` | Quick full-text search across all SiYuan content (no surrounding context). Optional `notebook`, `path` (a document and everything below it) and `updated_since` (YYYY-MM-DD, newest first). |
 | `siyuan_get_block` | Get a single block's content and metadata by ID. |
 | `siyuan_get_block_attrs` | Get all attributes (system and custom) for a block. |
 
@@ -80,12 +80,11 @@ All tools are exposed under the `siyuan_` prefix at the portal (e.g., `siyuan_li
 | `siyuan_upsert_section` | Replace (or create) the content between a named heading and the next heading at same/higher level. Heading match is case-insensitive and whitespace-tolerant, and finds headings anywhere in the document. Check `action`: `created` means nothing matched and a new section was appended at the end. Errors if two headings share the same text. Accepts `idempotency_key`. |
 | `siyuan_append_to_section` | Append block(s) at the end of a named section (before the next heading at same/higher level). Errors if the heading is missing — use `upsert_section` to create — or if two headings share the same text. Accepts `idempotency_key`. |
 | `siyuan_delete_block` | Delete a block by ID. |
-| `siyuan_delete_doc` | Delete a document by its block ID (wraps `/api/filetree/removeDocByID`). Verifies the doc is actually gone via SQL — unlike `delete_block`, which silently no-ops on type='d' blocks. Accepts `idempotency_key`. |
+| `siyuan_delete_doc` | Delete a document by its block ID (wraps `/api/filetree/removeDocByID`). Deletes any page the kernel knows, also when the SQL index lags, and raises when the kernel refuses — unlike `delete_block`, which silently no-ops on type='d' blocks. Accepts `idempotency_key`. |
 | `siyuan_set_block_attrs` | Set attributes on a block. Accepts `idempotency_key`. |
 | `siyuan_move_doc` | Move one or more documents to a new parent document or notebook. Optional `new_title` renames a single moved doc in the same call. Accepts `idempotency_key`. |
 | `siyuan_rename_doc` | Rename a document without moving it. Accepts `idempotency_key`. |
 | `siyuan_move_block` | Move a block to a new position. |
-| `siyuan_daily_note` | Create or open today's daily note in a notebook. |
 | `siyuan_bulk_create_documents` | Create up to 50 documents in one call. Per-item failures don't abort the batch; results include `status` and `error` so callers can retry only the failures. |
 | `siyuan_bulk_set_attrs` | Set attributes on up to 50 blocks in one call, with per-item status reporting. |
 
@@ -94,14 +93,12 @@ All tools are exposed under the `siyuan_` prefix at the portal (e.g., `siyuan_li
 | Tool | Description |
 |------|-------------|
 | `siyuan_get_recent_docs` | Get recently modified documents, newest first. |
-| `siyuan_list_documents` | List documents, optionally filtered by a title substring. Populates `title`/`name` (the raw SQL `name` column is blank for docs). |
-| `siyuan_find_tasks` | Find task/TODO items across SiYuan notes. |
+| `siyuan_list_documents` | List documents, optionally filtered by a title substring, a `notebook` or a `path`. Populates `title`/`name` (the raw SQL `name` column is blank for docs). |
 | `siyuan_get_backlinks` | Get all blocks that reference (link to) a given block or document. |
 | `siyuan_get_tags` | List all tags used across the workspace with their usage count. |
 | `siyuan_search_by_tag` | Find all blocks with a specific tag. |
 | `siyuan_get_block_children` | Get a block and its child blocks as a tree, in document order. |
 | `siyuan_search_with_context` | Search SiYuan and return results with surrounding context blocks. |
-| `siyuan_capture_task` | Append a new task checkbox to today's daily note. |
 | `siyuan_get_document_outline` | Get the heading outline of a document. |
 | `siyuan_doc_exists` | Check if a document exists at `notebook` + `hpath`. Returns `{exists, block_id}` — no error on miss. |
 | `siyuan_get_doc_summary` | One-call overview of a document: title, hpath, child count, content preview, first N blocks. |
@@ -152,7 +149,7 @@ Guided multi-step workflows:
 
 | Prompt | Description |
 |--------|-------------|
-| `daily_review` | Combine `get_recent_docs` + `find_tasks(checked=False)` into a read-only review of recent work and open TODOs. Args: `notebook`, `days`. |
+| `daily_review` | Read-only review of recently changed documents, with next actions. Args: `notebook`. |
 | `process_inbox` | Walk a notebook's recent docs, summarize each, extract actions, and propose routing. Args: `notebook`, `limit`. |
 
 ---

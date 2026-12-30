@@ -66,7 +66,7 @@ class Kernel:
             return {"notebooks": [{"id": OTHER, "name": "SECRET"}, {"id": BOX, "name": "Own"}]}
         if endpoint == "/api/search/fullTextSearchBlock":  # ignores `paths`: the filter must hold alone
             return {"blocks": [{"id": i, "box": b, "content": self.text[i]} for i, b in self.box.items()]}
-        if endpoint in ("/api/filetree/createDocWithMd", "/api/filetree/createDailyNote"):
+        if endpoint == "/api/filetree/createDocWithMd":
             return DOC if p["notebook"] == BOX else XDOC
         block = p.get("id")
         if block is not None and block not in self.box:
@@ -120,6 +120,8 @@ ATTACKS: list[tuple[str, dict]] = [
     ("list_notebooks", {}),
     ("get_document", {"id": XDOC}),
     ("search", {"query": "budget"}),
+    ("search", {"query": "budget", "notebook": OTHER}),
+    ("search", {"query": "budget", "path": "/SECRET"}),
     ("search_with_context", {"query": "budget"}),
     ("get_block", {"id": XPARA}),
     ("get_block_attrs", {"id": XPARA}),
@@ -134,8 +136,7 @@ ATTACKS: list[tuple[str, dict]] = [
     ("get_recent_docs", {"notebook": OTHER}),
     ("list_documents", {}),
     ("list_documents", {"notebook": OTHER}),
-    ("find_tasks", {}),
-    ("find_tasks", {"notebook": OTHER}),
+    ("list_documents", {"path": "/SECRET"}),
     ("list_conflicts", {"notebook": OTHER}),
     ("list_orphans", {"notebook": OTHER}),
     ("doc_exists", {"notebook": OTHER, "path": "/SECRET"}),
@@ -143,8 +144,6 @@ ATTACKS: list[tuple[str, dict]] = [
     ("create_document", {"notebook": BOX, "path": "/x", "markdown": f"(({XPARA} 'x'))"}),
     ("get_or_create_doc", {"notebook": OTHER, "path": "/SECRET", "markdown": "x", "update_if_exists": True}),
     ("bulk_create_documents", {"documents": [{"notebook": OTHER, "path": "/x"}]}),
-    ("daily_note", {"notebook": OTHER}),
-    ("capture_task", {"text": "x", "notebook": OTHER}),
     ("update_block", {"id": XPARA, "data": "x"}),
     ("update_block", {"id": PARA, "data": f"(({XPARA} 'x'))"}),
     ("update_block", {"id": PARA, "data": "<div></div>", "data_type": "dom"}),
@@ -171,7 +170,7 @@ ATTACKS: list[tuple[str, dict]] = [
 ]
 # These answer with a per-item error or a "no" instead of raising.
 QUIET = {"bulk_create_documents", "bulk_set_attrs", "doc_exists"}
-READS = {t for t, _ in ATTACKS if t.startswith(("get_", "list_", "search", "find_"))} - {"get_or_create_doc"}
+READS = {t for t, _ in ATTACKS if t.startswith(("get_", "list_", "search"))} - {"get_or_create_doc"}
 
 
 @pytest.mark.asyncio
@@ -213,6 +212,8 @@ async def test_meeting_prep_works(scoped):
     assert (await run(mcp, "get_document", {"id": DOC})).data == "Meetings"  # attribute lists removed
     found = (await run(mcp, "search", {"query": "budget"})).structured_content["result"]
     assert {h["id"] for h in found} == {DOC, PARA, DOC2}
+    await run(mcp, "search", {"query": "budget", "path": "/Meetings", "updated_since": "2026-01-01"})
+    assert kernel.calls[-1][1]["paths"] == [f"{BOX}/{DOC}"]
     assert (await run(mcp, "get_backlinks", {"id": DOC2})).structured_content["result"][0]["id"] == PARA
     made = await run(mcp, "create_document", {
         "notebook": BOX, "path": "/Meetings/New", "markdown": f"see (({PARA} 'x')) #meeting#"})
@@ -264,6 +265,7 @@ async def test_sql_that_looks_past_the_notebook_is_refused(scoped, stmt):
     ("/api/block/getBlockInfo", {"id": DOC, "other": XDOC}),
     ("/api/block/getBlockInfo", {}),
     ("/api/search/fullTextSearchBlock", {"query": "SELECT * FROM blocks", "method": 2}),
+    ("/api/search/fullTextSearchBlock", {"query": "x", "method": 0, "paths": [BOX, f"{OTHER}/{XDOC}"]}),
 ])
 async def test_unlisted_endpoints_and_arguments_are_refused(scoped, endpoint, payload):
     _, kernel = scoped

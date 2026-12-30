@@ -3,18 +3,16 @@
 from __future__ import annotations
 
 import logging
-import re
 from typing import Annotated, Any
 
 import anyio
 from fastmcp.exceptions import ToolError
 from pydantic import Field
 
-from mcp_siyuan.client import sy
+from mcp_siyuan.client import SiYuanError, sy
 from mcp_siyuan.models import (
     Backlink,
     BlockChildren,
-    CaptureTaskResult,
     ContextSearchHit,
     DocExistsResult,
     DocSummary,
@@ -24,24 +22,10 @@ from mcp_siyuan.models import (
     RecentDoc,
     TagCount,
     TaggedBlock,
-    TaskItem,
 )
-from mcp_siyuan.tools.read import get_block
-from mcp_siyuan.tools.write import _op_id
+from mcp_siyuan.tools.read import _hpath, _sanitize, get_block
 
 logger = logging.getLogger(__name__)
-
-# --- SQL safety helper ---
-
-_UNSAFE_SQL_RE = re.compile(r"['\";]|--|/\*")
-
-
-def _sanitize(value: str) -> str:
-    """Reject values that could break out of a SQL string literal."""
-    if _UNSAFE_SQL_RE.search(value):
-        raise ValueError(f"Unsafe characters in SQL parameter: {value!r}")
-    return value
-
 
 async def get_recent_docs(
     limit: Annotated[int, Field(ge=1, le=50)] = 10,
@@ -68,8 +52,9 @@ async def list_documents(
     title_contains: str = "",
     notebook: str = "",
     limit: Annotated[int, Field(ge=1, le=200)] = 50,
+    path: str = "",
 ) -> list[ListedDoc]:
-    """[notes] List documents, optionally filtered by a substring of the title.
+    """[notes] List documents, optionally filtered by path or a substring of the title.
 
     A typed alternative to a raw ``sql_query`` for the common "find documents
     by title" need. Crucially, the ``name`` column on the blocks table is almost
@@ -83,10 +68,15 @@ async def list_documents(
             title. Empty = list all documents (newest first).
         notebook: Optional notebook ID to scope the listing. Empty = all notebooks.
         limit: Max documents to return (default 50, max 200).
+        path: Optional document hpath, e.g. ``/Projects/Foo``: lists that
+            document and everything below it. Empty = everywhere.
     """
     where = "WHERE type = 'd'"
     if notebook:
         where += f" AND box = '{_sanitize(notebook)}'"
+    if hpath := _hpath(path):
+        # substr, not LIKE: a "_" or "%" in a title is a wildcard there.
+        where += f" AND substr(hpath || '/', 1, {len(hpath) + 1}) = '{hpath}/'"
     if title_contains:
         where += f" AND content LIKE '%{_sanitize(title_contains)}%'"
     stmt = (
@@ -102,44 +92,6 @@ async def list_documents(
         # column would be), while keeping every other projected key intact.
         docs.append(ListedDoc(name=title, **row))
     return docs
-
-
-async def find_tasks(
-    notebook: str = "",
-    checked: bool = False,
-    days: Annotated[int, Field(ge=1, le=365)] = 7,
-    limit: Annotated[int, Field(ge=1, le=100)] = 50,
-) -> list[TaskItem]:
-    """[notes] Find task/TODO items across SiYuan notes.
-
-    Searches for task list items (checkbox blocks). Perfect for extracting
-    TODOs from daily notes for export to task managers.
-
-    Returns each task with its parent document title (doc_title) so you
-    don't need a follow-up call to identify which note it belongs to.
-
-    Args:
-        notebook: Optional notebook ID to scope the search. Empty = all notebooks.
-        checked: If True, return completed tasks. If False (default), return open/unchecked tasks.
-        days: Look back this many days (default 7).
-        limit: Max results (default 50, max 100).
-    """
-    subtype_filter = "'t'" if not checked else "'d'"
-    where = f"WHERE b.type = 'i' AND b.subtype = {subtype_filter}"
-    if notebook:
-        where += f" AND b.box = '{_sanitize(notebook)}'"
-    where += f" AND b.updated >= strftime('%Y%m%d%H%M%S', datetime('now', '-{days} days'))"
-
-    stmt = (
-        f"SELECT b.id, b.content, b.box, b.hpath, b.root_id, b.updated, "
-        f"d.content AS doc_title "
-        f"FROM blocks b "
-        f"LEFT JOIN blocks d ON d.id = b.root_id AND d.type = 'd' "
-        f"{where} ORDER BY b.updated DESC LIMIT {limit}"
-    )
-    data = await sy.call("/api/query/sql", stmt=stmt)
-    rows = data if isinstance(data, list) else []
-    return [TaskItem(**row) for row in rows]
 
 
 async def get_backlinks(id: str) -> list[Backlink]:
@@ -223,6 +175,24 @@ async def search_by_tag(tag: str) -> list[TaggedBlock]:
 _CONTAINER_TYPES = {"d", "l", "i", "b", "s"}
 
 
+async def _child_blocks(id: str) -> list[dict[str, Any]]:
+    """Direct child blocks in document order, from the kernel.
+
+    The SQL index cannot answer this: it lags, its ``parent_id`` hangs blocks
+    under their heading and its ``sort`` is a block-type weight.
+    """
+    raw = await sy.call("/api/block/getChildBlocks", id=id)
+    return [
+        {
+            "id": k.get("id", ""),
+            "type": k.get("type", ""),
+            "subtype": k.get("subType", ""),
+            "content": k.get("content") or k.get("markdown") or "",
+        }
+        for k in (raw if isinstance(raw, list) else [])
+    ]
+
+
 async def get_block_children(
     id: str,
     depth: Annotated[int, Field(ge=1, le=5)] = 2,
@@ -243,18 +213,9 @@ async def get_block_children(
     root = await get_block(_sanitize(id))
 
     async def _kids(parent: dict[str, Any], level: int) -> None:
-        raw = await sy.call("/api/block/getChildBlocks", id=parent["id"])
         parent["children"] = [
-            {
-                "id": k.get("id", ""),
-                "type": k.get("type", ""),
-                "subtype": k.get("subType", ""),
-                "content": k.get("content") or k.get("markdown") or "",
-                "parent_id": parent["id"],
-                "sort": i,
-                "children": [],
-            }
-            for i, k in enumerate(raw if isinstance(raw, list) else [])
+            {**k, "parent_id": parent["id"], "sort": i, "children": []}
+            for i, k in enumerate(await _child_blocks(parent["id"]))
         ]
         if level < depth:
             async with anyio.create_task_group() as tg:
@@ -277,7 +238,9 @@ async def search_with_context(
     """[notes] Search SiYuan and return results with surrounding context blocks.
 
     Unlike basic search, this returns the blocks before and after each match,
-    giving the LLM enough context to understand what was found.
+    in document order, giving the LLM enough context to understand what was
+    found. When the page itself matches (by title), the context is its first
+    blocks.
 
     Args:
         query: Search query string.
@@ -294,25 +257,33 @@ async def search_with_context(
     )
     blocks = data.get("blocks", []) if data else []
 
+    cache: dict[str, list[dict[str, Any]]] = {}  # several hits often share a page
+
+    async def _siblings(parent: str) -> list[dict[str, Any]]:
+        if parent not in cache:
+            try:
+                cache[parent] = await _child_blocks(parent)
+            except (SiYuanError, ValueError):  # the index can still list a deleted page
+                cache[parent] = []
+        return cache[parent]
+
     results: list[ContextSearchHit] = []
     for b in blocks:
         block_id = b.get("id", "")
+        root_id = b.get("rootID", "")
         context: list[dict[str, Any]] = []
 
         if context_blocks > 0 and block_id:
-            safe_block_id = _sanitize(block_id)
-            ctx_stmt = (
-                f"SELECT id, content, type FROM blocks "
-                f"WHERE parent_id = (SELECT parent_id FROM blocks WHERE id = '{safe_block_id}') "
-                f"ORDER BY sort ASC"
-            )
-            siblings = await sy.call("/api/query/sql", stmt=ctx_stmt)
-            if isinstance(siblings, list):
-                idx = next((i for i, s in enumerate(siblings) if s.get("id") == block_id), -1)
+            siblings = await _siblings(root_id)
+            if block_id == root_id:
+                context = siblings[:context_blocks]
+            else:
+                if all(s["id"] != block_id for s in siblings):
+                    # Not at the top level of the page: inside a list, a quote, ...
+                    siblings = await _siblings(b.get("parentID", ""))
+                idx = next((i for i, s in enumerate(siblings) if s["id"] == block_id), -1)
                 if idx >= 0:
-                    start = max(0, idx - context_blocks)
-                    end = min(len(siblings), idx + context_blocks + 1)
-                    context = siblings[start:end]
+                    context = siblings[max(0, idx - context_blocks) : idx + context_blocks + 1]
 
         results.append(ContextSearchHit(
             id=block_id,
@@ -320,60 +291,11 @@ async def search_with_context(
             type=b.get("type", ""),
             hpath=b.get("hPath", ""),
             box=b.get("box", ""),
-            root_id=b.get("rootID", ""),
+            root_id=root_id,
             context=context,
         ))
 
     return results
-
-
-async def capture_task(
-    text: str,
-    notebook: str = "",
-) -> CaptureTaskResult:
-    """[notes] Append a new task checkbox to today's daily note.
-
-    This is a high-level convenience tool that combines listing notebooks,
-    creating/opening the daily note, and appending a task — all in one call.
-
-    Args:
-        text: The task text (without checkbox markup — it will be added automatically).
-        notebook: Optional notebook ID. If empty, uses the first open notebook.
-
-    Returns:
-        The daily note document ID and the appended block info.
-    """
-    # Resolve notebook if not provided
-    if not notebook:
-        nb_data = await sy.call("/api/notebook/lsNotebooks")
-        notebooks = nb_data.get("notebooks", []) if nb_data else []
-        open_nbs = [nb for nb in notebooks if not nb.get("closed", False)]
-        if not open_nbs:
-            raise ToolError("No open notebooks found")
-        notebook = open_nbs[0]["id"]
-
-    # Create or open today's daily note
-    daily_id = await sy.call("/api/filetree/createDailyNote", notebook=notebook)
-    if not daily_id:
-        raise ToolError("Failed to create daily note")
-    doc_id = daily_id if isinstance(daily_id, str) else str(daily_id)
-
-    # Append the task
-    task_md = f"* [ ] {text}"
-    result = await sy.call(
-        "/api/block/appendBlock",
-        data=task_md,
-        dataType="markdown",
-        parentID=doc_id,
-    )
-
-    return CaptureTaskResult(
-        ok=True,
-        daily_note_id=doc_id,
-        notebook=notebook,
-        task=text,
-        id=_op_id(result),
-    )
 
 
 async def doc_exists(notebook: str, path: str) -> DocExistsResult:
@@ -470,9 +392,11 @@ async def list_conflicts(
 
     Args:
         notebook: Optional notebook ID to scope the scan. Empty = all notebooks.
-        limit: Max documents to scan/return (default 50, max 200).
+        limit: Max documents to return (default 50, max 200). All documents are checked.
     """
-    where = "WHERE type = 'd'"
+    # Same rules as the loop below; here so that LIMIT counts flagged documents.
+    markers = " OR ".join(f"lower(hpath || ' ' || path) LIKE '%{m}%'" for m in _CONFLICT_MARKERS)
+    where = f"WHERE type = 'd' AND ({markers} OR COALESCE(hpath, '') NOT LIKE '/%')"
     if notebook:
         where += f" AND box = '{_sanitize(notebook)}'"
     stmt = (
@@ -511,49 +435,26 @@ async def list_orphans(
     """[notes] List documents whose parent document no longer exists (orphans).
 
     A workspace-hygiene helper (CDI-1093). A document is an orphan when its
-    ``hpath`` implies a parent folder/document but no document exists at that
-    parent path — typically the residue of a partial move or delete.
-
-    Top-level documents (hpath with a single path segment, e.g. ``/Foo``) are
-    never orphans; only nested docs (``/Foo/Bar``) are checked against their
-    parent ``/Foo``.
+    file sits under a parent document that does not exist — typically the
+    residue of a partial move or delete. Top-level documents are never orphans.
 
     Args:
         notebook: Optional notebook ID to scope the scan. Empty = all notebooks.
-        limit: Max documents to scan/return (default 50, max 200).
+        limit: Max documents to return (default 50, max 200). All documents are checked.
     """
     where = "WHERE type = 'd'"
     if notebook:
         where += f" AND box = '{_sanitize(notebook)}'"
+    # path is /<parent id>/<id>.sy, and an id is 22 characters: longer than
+    # 26 means nested, and the parent's id starts 48 characters from the end.
     stmt = (
-        f"SELECT id, content AS title, box, hpath, path "
-        f"FROM blocks {where} ORDER BY updated DESC LIMIT {limit}"
+        f"SELECT id, content AS title, box, hpath, path FROM blocks {where} "
+        f"AND length(path) > 26 "
+        f"AND substr(path, -48, 22) NOT IN (SELECT id FROM blocks WHERE type = 'd') "
+        f"ORDER BY updated DESC LIMIT {limit}"
     )
     data = await sy.call("/api/query/sql", stmt=stmt)
-    rows = data if isinstance(data, list) else []
-
-    # Set of existing doc hpaths (within scope) for O(1) parent lookup.
-    existing = {r.get("hpath") for r in rows if r.get("hpath")}
-    orphans: list[HealthDoc] = []
-    for row in rows:
-        hpath = row.get("hpath") or ""
-        if not hpath.startswith("/"):
-            continue  # malformed — handled by list_conflicts, not here
-        parent = hpath.rsplit("/", 1)[0]
-        if parent in ("", "/"):
-            continue  # top-level doc, no parent expected
-        if parent not in existing:
-            orphans.append(
-                HealthDoc(
-                    id=row.get("id", ""),
-                    title=row.get("title", ""),
-                    box=row.get("box", ""),
-                    hpath=hpath,
-                    path=row.get("path") or "",
-                    reason="orphan",
-                )
-            )
-    return orphans
+    return [HealthDoc(**row, reason="orphan") for row in (data if isinstance(data, list) else [])]
 
 
 async def get_doc_summary(
@@ -563,9 +464,10 @@ async def get_doc_summary(
 ) -> DocSummary:
     """[notes] One-call overview of a document: title, location, size, and a preview.
 
-    Returns the document's title and ``hpath``, its direct child-block count, a
-    short content preview, and the first N top-level blocks (CDI-1093) — enough
-    to orient on a document without fetching its full markdown.
+    Returns the document's title and ``hpath``, its number of top-level blocks,
+    a short content preview, and the first N of those blocks in document order
+    (CDI-1093) — enough to orient on a document without fetching its full
+    markdown.
 
     Args:
         id: The document block ID.
@@ -586,29 +488,8 @@ async def get_doc_summary(
     if not doc:
         raise ToolError(f"Document {id} not found")
 
-    # Direct child count.
-    count_rows = await sy.call(
-        "/api/query/sql",
-        stmt=(
-            f"SELECT COUNT(*) AS n FROM blocks WHERE parent_id = '{safe_id}'"
-        ),
-    )
-    child_count = 0
-    if isinstance(count_rows, list) and count_rows:
-        try:
-            child_count = int(count_rows[0].get("n", 0) or 0)
-        except (TypeError, ValueError):
-            child_count = 0
-
-    # First N top-level blocks.
-    block_rows = await sy.call(
-        "/api/query/sql",
-        stmt=(
-            f"SELECT id, type, content, sort FROM blocks "
-            f"WHERE parent_id = '{safe_id}' ORDER BY sort ASC LIMIT {first_n_blocks}"
-        ),
-    )
-    first_blocks = block_rows if isinstance(block_rows, list) else []
+    kids = await _child_blocks(safe_id)
+    first_blocks = [{**k, "sort": i} for i, k in enumerate(kids[:first_n_blocks])]
 
     preview = ""
     if preview_chars:
@@ -621,7 +502,7 @@ async def get_doc_summary(
         title=doc.get("title", ""),
         hpath=doc.get("hpath", ""),
         box=doc.get("box", ""),
-        child_count=child_count,
+        child_count=len(kids),
         content_preview=preview,
         first_blocks=first_blocks,
     )

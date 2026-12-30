@@ -42,14 +42,3 @@ The system SHALL expose an MCP tool `siyuan_set_block_attrs` that sets attribute
 #### Scenario: Set custom attributes
 - **WHEN** the tool is called with `attrs={"custom-status": "reviewed", "custom-priority": "high"}`
 - **THEN** those attributes are set on the block
-
-### Requirement: siyuan_daily_note tool
-The system SHALL expose an MCP tool `siyuan_daily_note` that creates or opens today's daily note by calling `POST /api/filetree/createDailyNote`. The tool SHALL accept a `notebook` (string) parameter and return the daily note document id.
-
-#### Scenario: Create today's daily note
-- **WHEN** the tool is called with a notebook id and no daily note exists for today
-- **THEN** it creates the daily note and returns its id
-
-#### Scenario: Open existing daily note
-- **WHEN** the tool is called and today's daily note already exists
-- **THEN** it returns the existing daily note's id

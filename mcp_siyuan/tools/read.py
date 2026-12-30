@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from datetime import date
 from typing import Annotated, Any
 
 from fastmcp.exceptions import ToolError
@@ -14,6 +15,24 @@ from mcp_siyuan.models import BlockInfo, NotebookInfo, SearchHit, SqlRow
 
 _ALLOWED_STMT_RE = re.compile(r"^\s*SELECT\b", re.IGNORECASE)
 _MAX_SQL_ROWS = 200
+_NOTEBOOK_ID_RE = re.compile(r"\d{14}-[a-z0-9]{7}")
+
+# --- SQL safety helpers (also used by smart.py) ---
+
+_UNSAFE_SQL_RE = re.compile(r"['\";]|--|/\*")
+
+
+def _sanitize(value: str) -> str:
+    """Reject values that could break out of a SQL string literal."""
+    if _UNSAFE_SQL_RE.search(value):
+        raise ValueError(f"Unsafe characters in SQL parameter: {value!r}")
+    return value
+
+
+def _hpath(path: str) -> str:
+    """``Projects/Foo/`` -> ``/Projects/Foo``, checked for use in SQL. Empty for the top level."""
+    path = _sanitize(path.strip("/"))
+    return f"/{path}" if path else ""
 
 
 async def list_notebooks() -> list[NotebookInfo]:
@@ -95,17 +114,44 @@ async def get_document(
 async def search(
     query: str,
     limit: Annotated[int, Field(ge=1, le=100)] = 20,
+    notebook: str = "",
+    path: str = "",
+    updated_since: date | None = None,
 ) -> list[SearchHit]:
     """[notes] Quick full-text search across all SiYuan content (no surrounding context).
 
     Disambiguation: For notes/documents → siyuan. For blog/writing content → writings.
 
-    For richer results with surrounding blocks, use search_with_context instead.
+    ``content`` is the excerpt around the match (marked with <mark>), ``updated``
+    is YYYYMMDDHHMMSS. For richer results with surrounding blocks, use
+    search_with_context instead.
 
     Args:
         query: Search query string.
         limit: Maximum number of results (default 20, max 100).
+        notebook: Optional notebook ID to search in. Empty = all notebooks.
+        path: Optional document hpath, e.g. ``/Projects/Foo``: searches that
+            document and everything below it.
+        updated_since: Optional date (YYYY-MM-DD): only blocks changed on or
+            after that day, newest first.
     """
+    options: dict[str, Any] = {}
+    # The kernel ignores a malformed notebook and would search everywhere.
+    if notebook and not _NOTEBOOK_ID_RE.fullmatch(notebook):
+        raise ToolError(f"{notebook!r} is not a notebook ID; list_notebooks returns them.")
+    if hpath := _hpath(path):
+        stmt = f"SELECT box, path FROM blocks WHERE type = 'd' AND hpath = '{hpath}'"
+        if notebook:
+            stmt += f" AND box = '{notebook}'"
+        docs = await sy.call("/api/query/sql", stmt=f"{stmt} LIMIT {_MAX_SQL_ROWS}")
+        if not docs:
+            raise ToolError("No document at this path.")
+        # Without ".sy" the kernel matches the document and the folder of its subdocuments.
+        options["paths"] = [d["box"] + d["path"].removesuffix(".sy") for d in docs]
+    elif notebook:
+        options["paths"] = [notebook]
+    if updated_since:
+        options["orderBy"] = 4  # updated, newest first, so the limit cuts off the oldest
     data = await sy.call(
         "/api/search/fullTextSearchBlock",
         query=query,
@@ -113,8 +159,11 @@ async def search(
         types={"document": True, "heading": True, "paragraph": True, "list": True, "listItem": True},
         page=1,
         pageSize=limit,
+        **options,
     )
     blocks = data.get("blocks", []) if data else []
+    if updated_since:
+        blocks = [b for b in blocks if b.get("updated", "") >= f"{updated_since:%Y%m%d}"]
     return [
         SearchHit(
             id=b.get("id", ""),
@@ -122,6 +171,7 @@ async def search(
             root_id=b.get("rootID", ""),
             box=b.get("box", ""),
             hpath=b.get("hPath", ""),
+            updated=b.get("updated", ""),
         )
         for b in blocks
     ]

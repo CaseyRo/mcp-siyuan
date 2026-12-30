@@ -924,16 +924,16 @@ async def delete_doc(
     tool wraps SiYuan's ``/api/filetree/removeDocByID`` and actually removes
     the document container.
 
-    After removal, the doc is gone from both the SQL view and the SiYuan UI.
-    Already-absent documents return success so callers can safely retry.
-
-    Trust removeDocByID's success response — SiYuan's SQL index updates async, so a verify probe would race.
+    Already-absent documents return success so callers can safely retry. A page
+    the kernel knows is deleted even when the SQL index does not list it yet;
+    when the kernel refuses, the error is raised. The SQL index updates later,
+    so the page can still show up in sql_query right after the delete.
 
     Args:
         id: The document block ID to delete (type='d').
         require_empty: If True, refuse to delete documents that still have
             child blocks beyond an empty paragraph, to prevent accidental
-            tree wipes. Defaults to False.
+            tree wipes. Subpages are not counted. Defaults to False.
         idempotency_key: Optional replay-cache key (see create_document).
 
     Returns:
@@ -961,73 +961,51 @@ async def delete_doc(
             error="cancelled: user declined to delete the document",
         )
 
-    async def _call() -> DeleteDocResult:
-        # 1. Verify the block exists and is a document.
+    async def _lookup() -> dict[str, Any] | None:
+        """The kernel's block info, or None when it says there is no such block.
+
+        Its other errors (indexing, notebook closed, unreachable) say nothing
+        about the page, so they are raised instead of read as "gone".
+        """
         try:
-            info = await sy.call("/api/block/getBlockInfo", id=id)
+            return await sy.call("/api/block/getBlockInfo", id=id) or None
         except SiYuanError as exc:
-            # Treat missing-block on lookup as already-absent — idempotent.
-            logger.info(
-                "delete_doc: block %s lookup failed (code=%s), assuming absent",
-                id,
-                exc.code,
+            # "Content block with id [<id>] not found", in the kernel's language.
+            if exc.code == -1 and id in str(exc):
+                return None
+            raise
+
+    async def _call() -> DeleteDocResult:
+        # Ask the kernel, never the SQL index: that lags behind by up to an hour.
+        info = await _lookup()
+        if info is None:
+            return DeleteDocResult(ok=True, deleted_id=id, already_absent=True)
+        if info.get("rootID") != id:
+            raise ValueError(
+                f"Block {id} is not a document. "
+                "Use siyuan_delete_block for non-document blocks."
             )
-            return DeleteDocResult(ok=True, deleted_id=id, already_absent=True)
-        if not info:
-            return DeleteDocResult(ok=True, deleted_id=id, already_absent=True)
 
-        block_type = info.get("type") or info.get("type_", "")
-        # getBlockInfo for documents typically returns rootID == id and the
-        # field may be absent; verify via SQL.
-        if block_type and block_type != "d":
-            # Fall back to SQL check — getBlockInfo sometimes lacks `type`.
-            sql = await sy.call(
-                "/api/query/sql",
-                stmt=f"SELECT id, type, box, path FROM blocks WHERE id = '{id}' LIMIT 1",
-            )
-            row = sql[0] if isinstance(sql, list) and sql else None
-            if row and row.get("type") != "d":
-                raise ValueError(
-                    f"Block {id} is type='{row.get('type')}', not a document. "
-                    "Use siyuan_delete_block for non-document blocks."
-                )
-
-        # 2. Look up notebook + path from SQL (removeDocByID accepts ID
-        #    directly but we double-check existence and grab path metadata).
-        sql = await sy.call(
-            "/api/query/sql",
-            stmt=f"SELECT id, type, box, path FROM blocks WHERE id = '{id}' AND type = 'd' LIMIT 1",
-        )
-        row = sql[0] if isinstance(sql, list) and sql else None
-        if not row:
-            return DeleteDocResult(ok=True, deleted_id=id, already_absent=True)
-
-        # 3. Optional safety: refuse to delete non-empty docs.
         if require_empty:
-            child_rows = await sy.call(
-                "/api/query/sql",
-                stmt=(
-                    f"SELECT id, type, content FROM blocks WHERE parent_id = '{id}' "
-                    f"AND NOT (type = 'p' AND content = '') LIMIT 2"
-                ),
-            )
-            if isinstance(child_rows, list) and child_rows:
+            kids = await sy.call("/api/block/getChildBlocks", id=id) or []
+            filled = [
+                k for k in kids
+                if k.get("type") != "p" or k.get("content") or k.get("markdown")
+            ]
+            if filled:
                 raise ValueError(
-                    f"Document {id} still has {len(child_rows)} child block(s); "
+                    f"Document {id} still has {len(filled)} child block(s); "
                     "pass require_empty=False to delete anyway."
                 )
 
-        # 4. Remove via the filetree endpoint. Trust the kernel's success
-        #    response — SiYuan's SQL index updates async, so any verify probe
-        #    after this point would race (CDI-1092).
+        # No SQL probe after this: the index would still show the page (CDI-1092).
         try:
             result = await sy.call("/api/filetree/removeDocByID", id=id)
-        except SiYuanError as exc:
-            logger.info(
-                "delete_doc: removeDocByID failed (code=%s); treating as already absent",
-                exc.code,
-            )
-            result = None
+        except SiYuanError:
+            # Fine when the page is gone all the same (a retry after a lost answer).
+            if await _lookup() is not None:
+                raise
+            return DeleteDocResult(ok=True, deleted_id=id, already_absent=True)
 
         return DeleteDocResult(
             ok=True,
@@ -1162,27 +1140,3 @@ async def bulk_set_attrs(
                 error=str(exc),
             ))
     return results
-
-
-async def daily_note(notebook: str = "") -> str:
-    """[notes] Create or open today's daily note in a notebook.
-
-    Args:
-        notebook: Notebook ID. If empty, uses the first open notebook.
-
-    Returns:
-        The document ID of today's daily note.
-    """
-    if not notebook:
-        nb_data = await sy.call("/api/notebook/lsNotebooks")
-        notebooks = nb_data.get("notebooks", []) if nb_data else []
-        open_nbs = [nb for nb in notebooks if not nb.get("closed", False)]
-        if not open_nbs:
-            raise ValueError("No open notebooks found. Provide a notebook ID.")
-        notebook = open_nbs[0]["id"]
-
-    data = await sy.call(
-        "/api/filetree/createDailyNote",
-        notebook=notebook,
-    )
-    return data if isinstance(data, str) else str(data)

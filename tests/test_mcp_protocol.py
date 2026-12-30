@@ -18,7 +18,7 @@ from mcp_siyuan.server import mcp
 EXPECTED_TOOLS = {
     "list_notebooks", "sql_query", "get_document", "search", "get_block",
     "create_document", "update_block", "append_block", "upsert_section",
-    "delete_block", "daily_note", "find_tasks", "export_pdf",
+    "delete_block", "export_pdf",
 }
 
 
@@ -27,6 +27,17 @@ async def test_server_registers_its_tools():
     async with Client(mcp) as client:
         names = {t.name for t in await client.list_tools()}
     assert EXPECTED_TOOLS <= names, f"missing: {EXPECTED_TOOLS - names}"
+
+
+@pytest.mark.asyncio
+async def test_task_tools_are_gone():
+    """To-dos live in a task manager; nothing the server says may still point at the old tools."""
+    gone = ("capture_task", "find_tasks", "daily_note")
+    async with Client(mcp) as client:
+        said = str(await client.list_tools()) + (client.instructions or "")
+        for prompt, args in (("daily_review", {}), ("process_inbox", {"notebook": "nb1"})):
+            said += str(await client.get_prompt(prompt, args))
+    assert [name for name in gone if name in said] == []
 
 
 @pytest.mark.asyncio
