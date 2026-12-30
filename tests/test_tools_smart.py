@@ -1,5 +1,6 @@
 """Tests for high-level smart tools."""
 
+import sqlite3
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -211,34 +212,69 @@ async def test_search_by_tag_rejects_injection(mock_sy):
     mock_sy.call.assert_not_called()
 
 
-@pytest.mark.asyncio
-async def test_search_with_context(mock_sy):
-    """search_with_context returns results with surrounding blocks."""
-    from mcp_siyuan.tools.smart import search_with_context
+def _search_kernel(mock_sy, hits, children):
+    """Fake kernel for search_with_context. Returns the ids getChildBlocks was asked for."""
+    asked: list[str] = []
 
-    call_count = 0
     async def mock_call(endpoint, **kwargs):
-        nonlocal call_count
-        call_count += 1
         if endpoint == "/api/search/fullTextSearchBlock":
-            return {
-                "blocks": [
-                    {"id": "b2", "content": "Porsche 911", "type": "p", "hPath": "/cars", "box": "nb1", "rootID": "r1"},
-                ]
-            }
-        elif endpoint == "/api/query/sql":
-            return [
-                {"id": "b1", "content": "German cars", "type": "h"},
-                {"id": "b2", "content": "Porsche 911", "type": "p"},
-                {"id": "b3", "content": "Amazing performance", "type": "p"},
-            ]
-        return None
+            return {"blocks": hits}
+        assert endpoint == "/api/block/getChildBlocks", endpoint  # never the SQL index
+        asked.append(kwargs["id"])
+        found = children[kwargs["id"]]
+        if isinstance(found, Exception):
+            raise found
+        return found
 
     mock_sy.call = mock_call
-    result = await search_with_context(query="Porsche", context_blocks=1)
-    assert len(result) == 1
-    assert result[0].content == "Porsche 911"
-    assert len(result[0].context) == 3  # b1, b2, b3
+    return asked
+
+
+@pytest.mark.asyncio
+async def test_search_with_context_neighbours_in_document_order(mock_sy):
+    """The index hangs p2 under its heading and sorts by type; the reader sees p1, h, p2, l."""
+    from mcp_siyuan.tools.smart import search_with_context
+
+    page = [
+        {"id": "p1", "type": "p", "content": "Before the heading"},
+        {"id": "h", "type": "h", "subType": "h2", "content": "German cars"},
+        {"id": "p2", "type": "p", "content": "Porsche 911"},
+        {"id": "l", "type": "l", "content": "", "markdown": "- fast"},
+        {"id": "p3", "type": "p", "content": "Far away"},
+    ]
+    hits = [
+        {"id": "p2", "content": "Porsche 911", "rootID": "doc", "parentID": "h"},
+        {"id": "p1", "content": "Before the heading", "rootID": "doc", "parentID": "doc"},
+    ]
+    asked = _search_kernel(mock_sy, hits, {"doc": page})
+    first, second = await search_with_context(query="Porsche", context_blocks=1)
+    assert [c["id"] for c in first.context] == ["h", "p2", "l"]
+    assert first.context[2]["content"] == "- fast"
+    assert [c["id"] for c in second.context] == ["p1", "h"]
+    assert asked == ["doc"]  # one kernel read per page, not one per hit
+
+
+@pytest.mark.asyncio
+async def test_search_with_context_nested_page_and_deleted_hits(mock_sy):
+    """A list item gets its neighbours in the list, a page its first blocks, a deleted page nothing."""
+    from mcp_siyuan.client import SiYuanError
+    from mcp_siyuan.tools.smart import search_with_context
+
+    children = {
+        "doc": [{"id": "p1", "type": "p"}, {"id": "l", "type": "l"}, {"id": "p2", "type": "p"}],
+        "l": [{"id": "i1", "type": "i"}, {"id": "i2", "type": "i"}],
+        "gone": SiYuanError("not found", code=-1),
+    }
+    hits = [
+        {"id": "i2", "rootID": "doc", "parentID": "l"},
+        {"id": "doc", "rootID": "doc", "parentID": ""},
+        {"id": "x", "rootID": "gone", "parentID": "gone"},
+    ]
+    _search_kernel(mock_sy, hits, children)
+    item, page, deleted = await search_with_context(query="x", context_blocks=2)
+    assert [c["id"] for c in item.context] == ["i1", "i2"]
+    assert [c["id"] for c in page.context] == ["p1", "l"]
+    assert deleted.context == []
 
 
 @pytest.mark.asyncio
@@ -374,65 +410,93 @@ async def test_doc_exists_normalises_path(mock_sy):
     assert result.hpath == "/Projects/Foo"
 
 
+def _doc_id(n: int) -> str:
+    return f"20260101000000-{n:07d}"
+
+
+@pytest.fixture
+def sql_sy(mock_sy):
+    """Runs the tools' SQL on real SQLite. Call it with (id, hpath, path); later rows are newer."""
+
+    def load(docs):
+        db = sqlite3.connect(":memory:")
+        db.row_factory = sqlite3.Row
+        db.execute("CREATE TABLE blocks (id, content, type, box, hpath, path, updated)")
+        db.executemany(
+            "INSERT INTO blocks VALUES (?, 'T', 'd', 'nb1', ?, ?, ?)",
+            [(i, hpath, path, n) for n, (i, hpath, path) in enumerate(docs)],
+        )
+
+        async def mock_call(endpoint, **kwargs):
+            assert endpoint == "/api/query/sql"
+            return [dict(r) for r in db.execute(kwargs["stmt"])]
+
+        mock_sy.call = mock_call
+
+    return load
+
+
 @pytest.mark.asyncio
-async def test_list_conflicts_flags_sync_and_malformed(mock_sy):
-    """list_conflicts flags sync-conflict suffixes and malformed hpaths (CDI-1093)."""
+async def test_list_conflicts_checks_every_document(sql_sy):
+    """Conflicts and malformed paths are found behind newer clean documents (CDI-1093)."""
     from mcp_siyuan.tools.smart import list_conflicts
 
-    mock_sy.call.return_value = [
-        {"id": "d1", "title": "Notes (conflict 2026-06)", "box": "nb1", "hpath": "/Notes (conflict 2026-06)", "path": "/x.sy"},
-        {"id": "d2", "title": "Bad", "box": "nb1", "hpath": "", "path": ""},
-        {"id": "d3", "title": "Fine", "box": "nb1", "hpath": "/Fine", "path": "/fine.sy"},
-    ]
-    result = await list_conflicts()
-    by_id = {d.id: d.reason for d in result}
-    assert by_id.get("d1") == "sync_conflict"
-    assert by_id.get("d2") == "malformed_hpath"
-    assert "d3" not in by_id  # clean doc not flagged
+    sql_sy(
+        [
+            (_doc_id(1), "/Notes (Conflict 2026-06)", f"/{_doc_id(1)}.sy"),
+            (_doc_id(2), "", f"/{_doc_id(2)}.sy"),
+        ]
+        + [(_doc_id(n), "/Fine", f"/{_doc_id(n)}.sy") for n in range(3, 9)]
+    )
+    result = await list_conflicts(limit=5)
+    assert {d.id: d.reason for d in result} == {
+        _doc_id(1): "sync_conflict",
+        _doc_id(2): "malformed_hpath",
+    }
 
 
 @pytest.mark.asyncio
-async def test_list_orphans_detects_missing_parent(mock_sy):
-    """list_orphans flags nested docs whose parent path is absent (CDI-1093)."""
+async def test_list_orphans_checks_every_document(sql_sy):
+    """A parent outside the newest ``limit`` documents is still a parent (CDI-1093)."""
     from mcp_siyuan.tools.smart import list_orphans
 
-    mock_sy.call.return_value = [
-        {"id": "p", "title": "Projects", "box": "nb1", "hpath": "/Projects", "path": "/p.sy"},
-        {"id": "child_ok", "title": "Has Parent", "box": "nb1", "hpath": "/Projects/Foo", "path": "/p/f.sy"},
-        {"id": "orphan", "title": "Lost", "box": "nb1", "hpath": "/Gone/Bar", "path": "/g/b.sy"},
-        {"id": "toplevel", "title": "Root", "box": "nb1", "hpath": "/Root", "path": "/r.sy"},
-    ]
-    result = await list_orphans()
-    ids = {d.id for d in result}
-    assert ids == {"orphan"}  # only the doc whose parent '/Gone' is missing
-    assert result[0].reason == "orphan"
+    top, child, lost, gone = _doc_id(1), _doc_id(2), _doc_id(3), _doc_id(99)
+    sql_sy(
+        [
+            (top, "/Projects", f"/{top}.sy"),
+            (lost, "/Gone/Bar", f"/{gone}/{lost}.sy"),
+            (child, "/Projects/Foo", f"/{top}/{child}.sy"),
+            (_doc_id(4), "/Projects/Foo/A", f"/{top}/{child}/{_doc_id(4)}.sy"),
+        ]
+    )
+    result = await list_orphans(limit=1)
+    assert [(d.id, d.reason) for d in result] == [(lost, "orphan")]
 
 
 @pytest.mark.asyncio
 async def test_get_doc_summary(mock_sy):
-    """get_doc_summary returns title, child_count, preview, first blocks (CDI-1093)."""
+    """Blocks come from the kernel: the index hangs them under their heading (CDI-1093)."""
     from mcp_siyuan.tools.smart import get_doc_summary
 
     async def mock_call(endpoint, **kwargs):
-        stmt = kwargs.get("stmt", "")
-        if "type = 'd'" in stmt:
+        if endpoint == "/api/block/getChildBlocks":
+            return [
+                {"id": "h1", "type": "h", "subType": "h1", "content": "Intro"},
+                {"id": "p1", "type": "p", "content": "Body text"},
+                {"id": "p2", "type": "p", "content": "More"},
+            ]
+        if "type = 'd'" in kwargs["stmt"]:
             return [{"id": "doc1", "title": "My Doc", "hpath": "/My Doc", "box": "nb1"}]
-        if "COUNT(*)" in stmt:
-            return [{"n": 3}]
-        # first-N blocks query
-        return [
-            {"id": "b1", "type": "h", "content": "Intro", "sort": 0},
-            {"id": "b2", "type": "p", "content": "Body text", "sort": 1},
-        ]
+        if "COUNT(*)" in kwargs["stmt"]:
+            return [{"n": 1}]
+        return [{"id": "h1", "type": "h", "content": "Intro", "sort": 5}]
 
-    mock_sy.call.side_effect = mock_call
-    result = await get_doc_summary(id="doc1")
-    assert result.title == "My Doc"
-    assert result.hpath == "/My Doc"
+    mock_sy.call = mock_call
+    result = await get_doc_summary(id="doc1", first_n_blocks=2)
+    assert (result.title, result.hpath, result.error) == ("My Doc", "/My Doc", None)
     assert result.child_count == 3
-    assert len(result.first_blocks) == 2
-    assert "Intro" in result.content_preview
-    assert result.error is None
+    assert [(b["id"], b["sort"]) for b in result.first_blocks] == [("h1", 0), ("p1", 1)]
+    assert result.content_preview == "Intro\nBody text"
 
 
 @pytest.mark.asyncio
