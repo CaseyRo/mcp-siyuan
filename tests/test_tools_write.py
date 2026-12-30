@@ -945,85 +945,98 @@ async def test_get_or_create_doc_rejects_unsafe_path(mock_sy):
 
 # --- delete_doc (CDI-1092) ---
 
+NOT_FOUND = "SiYuan /api/block/getBlockInfo: Content block with id [doc1] not found"
 
-@pytest.mark.asyncio
-async def test_delete_doc_happy_path(mock_sy):
-    """delete_doc trusts removeDocByID's success response (no SQL verify)."""
-    from mcp_siyuan.tools.write import delete_doc
 
-    # Sequence of calls: getBlockInfo (exists), SQL lookup (type=d row),
-    # removeDocByID (None). No SQL verify probe is fired afterwards.
-    responses = [
-        {"id": "doc1", "type": "d", "rootID": "doc1"},  # getBlockInfo
-        [{"id": "doc1", "type": "d", "box": "nb1", "path": "/foo.sy"}],  # SQL lookup
-        None,  # removeDocByID
-    ]
-    calls: list[tuple[str, dict]] = []
+def _delete_doc_kernel(mock_sy, *, info=None, kids=(), remove=None):
+    """Fake kernel: ``info`` answers getBlockInfo in turn (the last one repeats). The SQL
+    index has no row for the page yet, as right after a create. Returns the endpoints called."""
+    calls: list[str] = []
+    infos = list(info or [{"rootID": "doc1", "box": "nb1"}])
 
     async def mock_call(endpoint, **kwargs):
-        calls.append((endpoint, kwargs))
-        return responses.pop(0)
+        calls.append(endpoint)
+        if endpoint == "/api/block/getBlockInfo":
+            answer = infos.pop(0) if len(infos) > 1 else infos[0]
+        else:
+            answer = {
+                "/api/query/sql": [],
+                "/api/block/getChildBlocks": list(kids),
+                "/api/filetree/removeDocByID": remove,
+            }[endpoint]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
     mock_sy.call = mock_call
-    result = await delete_doc(id="doc1")
-    assert result.ok is True
-    assert result.deleted_id == "doc1"
-    assert result.already_absent is False
-    # removeDocByID must have been called with the id.
-    endpoints = [c[0] for c in calls]
-    assert "/api/filetree/removeDocByID" in endpoints
+    return calls
 
 
 @pytest.mark.asyncio
-async def test_delete_doc_no_sql_verify_after_remove(mock_sy):
-    """delete_doc must NOT fire a SQL verify probe after removeDocByID (CDI-1092)."""
+async def test_delete_doc_deletes_a_page_the_index_does_not_know(mock_sy):
+    """The kernel has the page and the index does not: it is deleted, not "already absent".
+
+    removeDocByID is the last call: an SQL probe after it would race the index (CDI-1092).
+    """
     from mcp_siyuan.tools.write import delete_doc
 
-    responses = [
-        {"id": "doc1", "type": "d", "rootID": "doc1"},  # getBlockInfo
-        [{"id": "doc1", "type": "d", "box": "nb1", "path": "/foo.sy"}],  # SQL lookup
-        None,  # removeDocByID
-    ]
-    calls: list[tuple[str, dict]] = []
-
-    async def mock_call(endpoint, **kwargs):
-        calls.append((endpoint, kwargs))
-        return responses.pop(0)
-
-    mock_sy.call = mock_call
+    calls = _delete_doc_kernel(mock_sy)
     result = await delete_doc(id="doc1")
-    assert result.ok is True
-
-    # Verify call sequence: getBlockInfo, then SQL lookup, then removeDocByID,
-    # and NO SQL probe after removeDocByID.
-    endpoints = [c[0] for c in calls]
-    assert endpoints[-1] == "/api/filetree/removeDocByID", (
-        f"removeDocByID must be the LAST call; got sequence: {endpoints}"
-    )
-    # Specifically, no `SELECT id FROM blocks WHERE id` probe fires after.
-    remove_idx = endpoints.index("/api/filetree/removeDocByID")
-    after = calls[remove_idx + 1 :]
-    sql_probes_after = [
-        c for c in after
-        if c[0] == "/api/query/sql"
-        and "SELECT id FROM blocks WHERE id" in c[1].get("stmt", "")
-    ]
-    assert sql_probes_after == [], (
-        f"No SQL verify probe should fire after removeDocByID; found: {sql_probes_after}"
-    )
+    assert (result.ok, result.deleted_id, result.already_absent) == (True, "doc1", False)
+    assert calls == ["/api/block/getBlockInfo", "/api/filetree/removeDocByID"]
 
 
 @pytest.mark.asyncio
 async def test_delete_doc_already_absent_on_lookup(mock_sy):
-    """delete_doc returns success if getBlockInfo errors (block missing)."""
+    """The kernel says there is no such block: success, and no delete call."""
     from mcp_siyuan.client import SiYuanError
     from mcp_siyuan.tools.write import delete_doc
 
-    mock_sy.call.side_effect = SiYuanError("ID does not exist", code=-1)
-    result = await delete_doc(id="missing-doc")
-    assert result.ok is True
-    assert result.already_absent is True
-    assert result.deleted_id == "missing-doc"
+    calls = _delete_doc_kernel(mock_sy, info=[SiYuanError(NOT_FOUND, code=-1)])
+    result = await delete_doc(id="doc1")
+    assert (result.ok, result.deleted_id, result.already_absent) == (True, "doc1", True)
+    assert calls == ["/api/block/getBlockInfo"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("message", "code", "retryable"), [
+    ("Data indexing is in progress", 3, False),
+    ("SiYuan /api/block/getBlockInfo: ", -1, False),  # the notebook is closed
+    ("Cannot reach SiYuan", None, True),
+])
+async def test_delete_doc_lookup_error_is_not_absence(mock_sy, message, code, retryable):
+    from mcp_siyuan.client import SiYuanError
+    from mcp_siyuan.tools.write import delete_doc
+
+    _delete_doc_kernel(mock_sy, info=[SiYuanError(message, code=code, retryable=retryable)])
+    with pytest.raises(SiYuanError):
+        await delete_doc(id="doc1")
+
+
+@pytest.mark.asyncio
+async def test_delete_doc_raises_when_the_kernel_refuses(mock_sy):
+    """A refused delete is an error, not ok."""
+    from mcp_siyuan.client import SiYuanError
+    from mcp_siyuan.tools.write import delete_doc
+
+    _delete_doc_kernel(mock_sy, remove=SiYuanError("cannot be removed or moved", code=-1))
+    with pytest.raises(SiYuanError, match="cannot be removed"):
+        await delete_doc(id="doc1")
+
+
+@pytest.mark.asyncio
+async def test_delete_doc_gone_after_a_failed_answer_is_success(mock_sy):
+    """The client retries a lost answer; the second delete then finds nothing to remove."""
+    from mcp_siyuan.client import SiYuanError
+    from mcp_siyuan.tools.write import delete_doc
+
+    _delete_doc_kernel(
+        mock_sy,
+        info=[{"rootID": "doc1"}, SiYuanError(NOT_FOUND, code=-1)],
+        remove=SiYuanError("tree not found", code=-1),
+    )
+    result = await delete_doc(id="doc1")
+    assert (result.ok, result.already_absent) == (True, True)
 
 
 @pytest.mark.asyncio
@@ -1031,36 +1044,34 @@ async def test_delete_doc_rejects_non_document(mock_sy):
     """delete_doc raises ValueError when called on a non-document block."""
     from mcp_siyuan.tools.write import delete_doc
 
-    responses = [
-        {"id": "p1", "type": "p", "rootID": "doc1"},  # getBlockInfo returns paragraph
-        [{"id": "p1", "type": "p"}],  # SQL re-check confirms paragraph
-    ]
-
-    async def mock_call(endpoint, **kwargs):
-        return responses.pop(0)
-
-    mock_sy.call = mock_call
+    calls = _delete_doc_kernel(mock_sy, info=[{"rootID": "doc1"}])
     with pytest.raises(ValueError, match="not a document"):
         await delete_doc(id="p1")
+    assert "/api/filetree/removeDocByID" not in calls
 
 
 @pytest.mark.asyncio
-async def test_delete_doc_require_empty_refuses_nonempty(mock_sy):
-    """delete_doc with require_empty=True refuses docs that still have children."""
+@pytest.mark.parametrize("kid", [
+    {"id": "h1", "type": "h", "content": "Heading"},
+    {"id": "p1", "type": "p", "content": "", "markdown": "![](assets/a.png)"},
+])
+async def test_delete_doc_require_empty_reads_the_kernel(mock_sy, kid):
+    """The index knows no children yet, the kernel does: the page is not empty."""
     from mcp_siyuan.tools.write import delete_doc
 
-    responses = [
-        {"id": "doc1", "type": "d", "rootID": "doc1"},  # getBlockInfo
-        [{"id": "doc1", "type": "d"}],  # SQL lookup
-        [{"id": "child1", "type": "h", "content": "Heading"}],  # children present
-    ]
-
-    async def mock_call(endpoint, **kwargs):
-        return responses.pop(0)
-
-    mock_sy.call = mock_call
+    calls = _delete_doc_kernel(mock_sy, kids=[kid])
     with pytest.raises(ValueError, match="still has"):
         await delete_doc(id="doc1", require_empty=True)
+    assert "/api/filetree/removeDocByID" not in calls
+
+
+@pytest.mark.asyncio
+async def test_delete_doc_require_empty_deletes_an_empty_page(mock_sy):
+    from mcp_siyuan.tools.write import delete_doc
+
+    calls = _delete_doc_kernel(mock_sy, kids=[{"id": "p1", "type": "p", "content": "", "markdown": ""}])
+    assert (await delete_doc(id="doc1", require_empty=True)).ok is True
+    assert calls[-1] == "/api/filetree/removeDocByID"
 
 
 _DOM_ECHO = [{"doOperations": [{"action": "update", "id": "b1", "data": "<div>" + "x" * 4000 + "</div>"}]}]

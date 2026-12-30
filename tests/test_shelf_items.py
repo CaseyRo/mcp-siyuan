@@ -273,8 +273,7 @@ async def test_delete_doc_accept_removes(mock_write_sy):
     from mcp_siyuan.tools.write import delete_doc
 
     responses = [
-        {"id": "doc1", "type": "d", "rootID": "doc1"},  # getBlockInfo
-        [{"id": "doc1", "type": "d", "box": "nb1", "path": "/foo.sy"}],  # SQL lookup
+        {"rootID": "doc1"},  # getBlockInfo
         None,  # removeDocByID
     ]
 
@@ -295,8 +294,7 @@ async def test_delete_doc_unsupported_removes(mock_write_sy):
 
     calls: list[str] = []
     responses = [
-        {"id": "doc1", "type": "d", "rootID": "doc1"},
-        [{"id": "doc1", "type": "d", "box": "nb1", "path": "/foo.sy"}],
+        {"rootID": "doc1"},
         None,
     ]
 

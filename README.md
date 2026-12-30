@@ -80,7 +80,7 @@ All tools are exposed under the `siyuan_` prefix at the portal (e.g., `siyuan_li
 | `siyuan_upsert_section` | Replace (or create) the content between a named heading and the next heading at same/higher level. Heading match is case-insensitive and whitespace-tolerant, and finds headings anywhere in the document. Check `action`: `created` means nothing matched and a new section was appended at the end. Errors if two headings share the same text. Accepts `idempotency_key`. |
 | `siyuan_append_to_section` | Append block(s) at the end of a named section (before the next heading at same/higher level). Errors if the heading is missing — use `upsert_section` to create — or if two headings share the same text. Accepts `idempotency_key`. |
 | `siyuan_delete_block` | Delete a block by ID. |
-| `siyuan_delete_doc` | Delete a document by its block ID (wraps `/api/filetree/removeDocByID`). Verifies the doc is actually gone via SQL — unlike `delete_block`, which silently no-ops on type='d' blocks. Accepts `idempotency_key`. |
+| `siyuan_delete_doc` | Delete a document by its block ID (wraps `/api/filetree/removeDocByID`). Deletes any page the kernel knows, also when the SQL index lags, and raises when the kernel refuses — unlike `delete_block`, which silently no-ops on type='d' blocks. Accepts `idempotency_key`. |
 | `siyuan_set_block_attrs` | Set attributes on a block. Accepts `idempotency_key`. |
 | `siyuan_move_doc` | Move one or more documents to a new parent document or notebook. Optional `new_title` renames a single moved doc in the same call. Accepts `idempotency_key`. |
 | `siyuan_rename_doc` | Rename a document without moving it. Accepts `idempotency_key`. |
