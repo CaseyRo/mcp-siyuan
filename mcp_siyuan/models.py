@@ -99,6 +99,7 @@ class SearchHit(BaseModel):
     root_id: str = ""
     box: str = ""
     hpath: str = ""
+    updated: str = ""
     error: str | None = None
 
 

@@ -93,7 +93,9 @@ How to pick a tool:
 - Query is SQL-first: `siyuan_sql_query` runs read-only SELECTs against the
   blocks/spans/refs/attributes tables — see the `siyuan://schema` resource for the
   column legend and block-type codes. Prefer the smart wrappers when they fit:
-  `siyuan_search` / `siyuan_search_with_context` (full-text), `siyuan_find_tasks`
+  `siyuan_search` (full-text; `path`, `notebook` and `updated_since` narrow it),
+  `siyuan_search_with_context`, `siyuan_list_documents` (titles, under a `path`),
+  `siyuan_find_tasks`
   (open/closed checkboxes with parent doc title), `siyuan_get_recent_docs`,
   `siyuan_get_backlinks`, `siyuan_get_tags` / `siyuan_search_by_tag`,
   `siyuan_get_document_outline`, `siyuan_get_block_children`.

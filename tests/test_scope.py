@@ -120,6 +120,8 @@ ATTACKS: list[tuple[str, dict]] = [
     ("list_notebooks", {}),
     ("get_document", {"id": XDOC}),
     ("search", {"query": "budget"}),
+    ("search", {"query": "budget", "notebook": OTHER}),
+    ("search", {"query": "budget", "path": "/SECRET"}),
     ("search_with_context", {"query": "budget"}),
     ("get_block", {"id": XPARA}),
     ("get_block_attrs", {"id": XPARA}),
@@ -134,6 +136,7 @@ ATTACKS: list[tuple[str, dict]] = [
     ("get_recent_docs", {"notebook": OTHER}),
     ("list_documents", {}),
     ("list_documents", {"notebook": OTHER}),
+    ("list_documents", {"path": "/SECRET"}),
     ("find_tasks", {}),
     ("find_tasks", {"notebook": OTHER}),
     ("list_conflicts", {"notebook": OTHER}),
@@ -213,6 +216,8 @@ async def test_meeting_prep_works(scoped):
     assert (await run(mcp, "get_document", {"id": DOC})).data == "Meetings"  # attribute lists removed
     found = (await run(mcp, "search", {"query": "budget"})).structured_content["result"]
     assert {h["id"] for h in found} == {DOC, PARA, DOC2}
+    await run(mcp, "search", {"query": "budget", "path": "/Meetings", "updated_since": "2026-01-01"})
+    assert kernel.calls[-1][1]["paths"] == [f"{BOX}/{DOC}"]
     assert (await run(mcp, "get_backlinks", {"id": DOC2})).structured_content["result"][0]["id"] == PARA
     made = await run(mcp, "create_document", {
         "notebook": BOX, "path": "/Meetings/New", "markdown": f"see (({PARA} 'x')) #meeting#"})
@@ -264,6 +269,7 @@ async def test_sql_that_looks_past_the_notebook_is_refused(scoped, stmt):
     ("/api/block/getBlockInfo", {"id": DOC, "other": XDOC}),
     ("/api/block/getBlockInfo", {}),
     ("/api/search/fullTextSearchBlock", {"query": "SELECT * FROM blocks", "method": 2}),
+    ("/api/search/fullTextSearchBlock", {"query": "x", "method": 0, "paths": [BOX, f"{OTHER}/{XDOC}"]}),
 ])
 async def test_unlisted_endpoints_and_arguments_are_refused(scoped, endpoint, payload):
     _, kernel = scoped

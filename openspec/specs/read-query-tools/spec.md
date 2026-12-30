@@ -30,7 +30,7 @@ The system SHALL expose an MCP tool `siyuan_get_document` that retrieves a docum
 - **THEN** it returns the first 1000 characters with a truncation notice appended
 
 ### Requirement: siyuan_search tool
-The system SHALL expose an MCP tool `siyuan_search` that performs fulltext search by calling `POST /api/search/fullTextSearchBlock`. The tool SHALL accept a `query` parameter (string) and an optional `limit` parameter (default: 20).
+The system SHALL expose an MCP tool `siyuan_search` that performs fulltext search by calling `POST /api/search/fullTextSearchBlock`. The tool SHALL accept a `query` parameter (string), an optional `limit` parameter (default: 20) and the optional filters `notebook` (notebook ID), `path` (a document hpath; covers everything below it) and `updated_since` (date).
 
 #### Scenario: Search with results
 - **WHEN** the tool is called with `query="meeting notes"`

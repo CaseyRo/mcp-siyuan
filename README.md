@@ -61,7 +61,7 @@ All tools are exposed under the `siyuan_` prefix at the portal (e.g., `siyuan_li
 | `siyuan_list_notebooks` | List all notebooks in the SiYuan workspace. |
 | `siyuan_sql_query` | Execute a read-only SQL SELECT against SiYuan's internal database. |
 | `siyuan_get_document` | Get a document's markdown content by its block ID. |
-| `siyuan_search` | Quick full-text search across all SiYuan content (no surrounding context). |
+| `siyuan_search` | Quick full-text search across all SiYuan content (no surrounding context). Optional `notebook`, `path` (a document and everything below it) and `updated_since` (YYYY-MM-DD, newest first). |
 | `siyuan_get_block` | Get a single block's content and metadata by ID. |
 | `siyuan_get_block_attrs` | Get all attributes (system and custom) for a block. |
 
@@ -94,7 +94,7 @@ All tools are exposed under the `siyuan_` prefix at the portal (e.g., `siyuan_li
 | Tool | Description |
 |------|-------------|
 | `siyuan_get_recent_docs` | Get recently modified documents, newest first. |
-| `siyuan_list_documents` | List documents, optionally filtered by a title substring. Populates `title`/`name` (the raw SQL `name` column is blank for docs). |
+| `siyuan_list_documents` | List documents, optionally filtered by a title substring, a `notebook` or a `path`. Populates `title`/`name` (the raw SQL `name` column is blank for docs). |
 | `siyuan_find_tasks` | Find task/TODO items across SiYuan notes. |
 | `siyuan_get_backlinks` | Get all blocks that reference (link to) a given block or document. |
 | `siyuan_get_tags` | List all tags used across the workspace with their usage count. |

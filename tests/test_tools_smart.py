@@ -424,7 +424,7 @@ def sql_sy(mock_sy):
         db.execute("CREATE TABLE blocks (id, content, type, box, hpath, path, updated)")
         db.executemany(
             "INSERT INTO blocks VALUES (?, 'T', 'd', 'nb1', ?, ?, ?)",
-            [(i, hpath, path, n) for n, (i, hpath, path) in enumerate(docs)],
+            [(i, hpath, path, f"{n:014d}") for n, (i, hpath, path) in enumerate(docs)],
         )
 
         async def mock_call(endpoint, **kwargs):
@@ -434,6 +434,17 @@ def sql_sy(mock_sy):
         mock_sy.call = mock_call
 
     return load
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["/a_b", "a_b/"])
+async def test_list_documents_under_a_path(sql_sy, path):
+    """The document and everything below it; "_" is no wildcard and "/a_bc" is a neighbour."""
+    from mcp_siyuan.tools.smart import list_documents
+
+    sql_sy([(p, p, "") for p in ("/a_b", "/a_b/x", "/a_b/x/y", "/a_bc", "/axb/z", "/q/a_b")])
+    result = await list_documents(path=path)
+    assert {d.hpath for d in result} == {"/a_b", "/a_b/x", "/a_b/x/y"}
 
 
 @pytest.mark.asyncio

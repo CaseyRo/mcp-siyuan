@@ -3,6 +3,8 @@
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from fastmcp import Client
+from fastmcp.exceptions import ToolError
 
 
 @pytest.fixture
@@ -150,6 +152,68 @@ async def test_search_empty(mock_sy):
     mock_sy.call.return_value = {"blocks": []}
     result = await search(query="nonexistent")
     assert result == []
+
+
+NB, DOC = "20260101000000-aaaaaaa", "20260102000000-aaaaaa1"
+
+
+async def _search(args, blocks=(), docs=()):
+    """Run ``search`` over the wire; returns its rows and the search payload the kernel got."""
+    from mcp_siyuan.server import mcp
+
+    seen = {}
+
+    async def call(endpoint, **kwargs):
+        if endpoint == "/api/query/sql":
+            seen["sql"] = kwargs["stmt"]
+            return list(docs)
+        seen.update(kwargs)
+        return {"blocks": list(blocks)}
+
+    with patch("mcp_siyuan.tools.read.sy") as sy:
+        sy.call = call
+        async with Client(mcp) as client:
+            result = await client.call_tool("search", {"query": "budget", **args})
+    return result.structured_content["result"], seen
+
+
+@pytest.mark.asyncio
+async def test_search_under_a_path():
+    """The kernel wants <notebook>/<ids>; without .sy it covers the page and its subpages."""
+    docs = [{"box": NB, "path": f"/{NB}/{DOC}.sy"}]
+    _, seen = await _search({"path": "Projects/Foo/", "notebook": NB}, docs=docs)
+    assert "hpath = '/Projects/Foo'" in seen["sql"]
+    assert f"box = '{NB}'" in seen["sql"]
+    assert seen["paths"] == [f"{NB}/{NB}/{DOC}"]
+
+
+@pytest.mark.asyncio
+async def test_search_in_a_notebook():
+    _, seen = await _search({"notebook": NB})
+    assert seen["paths"] == [NB]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("args", "error"), [
+    ({"notebook": "Work"}, "not a notebook ID"),  # the kernel would drop it and search everywhere
+    ({"path": "/Nowhere"}, "No document at this path"),
+    ({"updated_since": "last week"}, "updated_since"),
+])
+async def test_search_refuses_a_filter_it_cannot_apply(args, error):
+    with pytest.raises(ToolError, match=error):
+        await _search(args)
+
+
+@pytest.mark.asyncio
+async def test_search_updated_since():
+    """Newest first from the kernel, older blocks dropped, the date is in the result."""
+    blocks = [
+        {"id": "new", "updated": "20261201080000"},
+        {"id": "old", "updated": "20261130235959"},
+    ]
+    rows, seen = await _search({"updated_since": "2026-12-01"}, blocks=blocks)
+    assert [(r["id"], r["updated"]) for r in rows] == [("new", "20261201080000")]
+    assert seen["orderBy"] == 4
 
 
 def _block_mock(sql_rows, kramdown, info=None):

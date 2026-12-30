@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import re
 from typing import Annotated, Any
 
 import anyio
@@ -26,22 +25,10 @@ from mcp_siyuan.models import (
     TaggedBlock,
     TaskItem,
 )
-from mcp_siyuan.tools.read import get_block
+from mcp_siyuan.tools.read import _hpath, _sanitize, get_block
 from mcp_siyuan.tools.write import _op_id
 
 logger = logging.getLogger(__name__)
-
-# --- SQL safety helper ---
-
-_UNSAFE_SQL_RE = re.compile(r"['\";]|--|/\*")
-
-
-def _sanitize(value: str) -> str:
-    """Reject values that could break out of a SQL string literal."""
-    if _UNSAFE_SQL_RE.search(value):
-        raise ValueError(f"Unsafe characters in SQL parameter: {value!r}")
-    return value
-
 
 async def get_recent_docs(
     limit: Annotated[int, Field(ge=1, le=50)] = 10,
@@ -68,8 +55,9 @@ async def list_documents(
     title_contains: str = "",
     notebook: str = "",
     limit: Annotated[int, Field(ge=1, le=200)] = 50,
+    path: str = "",
 ) -> list[ListedDoc]:
-    """[notes] List documents, optionally filtered by a substring of the title.
+    """[notes] List documents, optionally filtered by path or a substring of the title.
 
     A typed alternative to a raw ``sql_query`` for the common "find documents
     by title" need. Crucially, the ``name`` column on the blocks table is almost
@@ -83,10 +71,15 @@ async def list_documents(
             title. Empty = list all documents (newest first).
         notebook: Optional notebook ID to scope the listing. Empty = all notebooks.
         limit: Max documents to return (default 50, max 200).
+        path: Optional document hpath, e.g. ``/Projects/Foo``: lists that
+            document and everything below it. Empty = everywhere.
     """
     where = "WHERE type = 'd'"
     if notebook:
         where += f" AND box = '{_sanitize(notebook)}'"
+    if hpath := _hpath(path):
+        # substr, not LIKE: a "_" or "%" in a title is a wildcard there.
+        where += f" AND substr(hpath || '/', 1, {len(hpath) + 1}) = '{hpath}/'"
     if title_contains:
         where += f" AND content LIKE '%{_sanitize(title_contains)}%'"
     stmt = (

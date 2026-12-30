@@ -79,10 +79,15 @@ class ScopedSiYuanClient(SiYuanClient):
             self._known_args(endpoint, payload, {"stmt"})
             return await super().call(endpoint, stmt=self._scoped_sql(payload["stmt"]))
         if endpoint == "/api/search/fullTextSearchBlock":
-            self._known_args(endpoint, payload, {"query", "method", "types", "page", "pageSize"})
+            self._known_args(
+                endpoint, payload, {"query", "method", "types", "page", "pageSize", "orderBy", "paths"}
+            )
             if payload.get("method") != 0:  # 2 is raw SQL
                 raise NotebookScopeError("Only keyword search is available on this server.")
-            data = await super().call(endpoint, **payload, paths=[self.notebook]) or {}
+            paths = payload.pop("paths", None) or [self.notebook]
+            if any(p.split("/")[0] != self.notebook for p in paths):
+                raise NotebookScopeError("This server can only search its own notebook.")
+            data = await super().call(endpoint, **payload, paths=paths) or {}
             return {"blocks": [b for b in data.get("blocks") or [] if b.get("box") == self.notebook]}
         if endpoint == "/api/notebook/lsNotebooks":
             data = await super().call(endpoint) or {}
