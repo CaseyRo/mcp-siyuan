@@ -9,7 +9,6 @@ from mcp_siyuan.models import (
     BlockInfo,
     BulkAttrResult,
     BulkDocResult,
-    CaptureTaskResult,
     ContextSearchHit,
     DeleteBlockResult,
     DeleteDocResult,
@@ -25,7 +24,6 @@ from mcp_siyuan.models import (
     SqlRow,
     TagCount,
     TaggedBlock,
-    TaskItem,
     WriteResult,
 )
 
@@ -42,10 +40,6 @@ _SUCCESS_PAYLOADS = {
         "root_id": "r", "box": "nb", "hpath": "/h", "updated": "2026",
     },
     RecentDoc: {"id": "d", "title": "t", "box": "nb", "hpath": "/h", "updated": "2026"},
-    TaskItem: {
-        "id": "t", "content": "c", "box": "nb", "hpath": "/h",
-        "root_id": "r", "updated": "2026", "doc_title": "D",
-    },
     Backlink: {
         "id": "b", "content": "c", "type": "p", "hpath": "/h",
         "box": "nb", "doc_title": "D",
@@ -61,10 +55,6 @@ _SUCCESS_PAYLOADS = {
         "box": "nb", "root_id": "r", "context": [{"id": "x"}],
     },
     OutlineHeading: {"id": "h", "content": "c", "level": "h2", "sort": 10},
-    CaptureTaskResult: {
-        "ok": True, "daily_note_id": "d", "notebook": "nb",
-        "task": "t", "transactions": [],
-    },
     WriteResult: {"ok": True, "transactions": [{"doOperations": []}]},
     DeleteBlockResult: {"ok": True, "already_absent": True, "transactions": []},
     DeleteDocResult: {

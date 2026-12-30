@@ -13,7 +13,6 @@ from mcp_siyuan.client import SiYuanError, sy
 from mcp_siyuan.models import (
     Backlink,
     BlockChildren,
-    CaptureTaskResult,
     ContextSearchHit,
     DocExistsResult,
     DocSummary,
@@ -23,10 +22,8 @@ from mcp_siyuan.models import (
     RecentDoc,
     TagCount,
     TaggedBlock,
-    TaskItem,
 )
 from mcp_siyuan.tools.read import _hpath, _sanitize, get_block
-from mcp_siyuan.tools.write import _op_id
 
 logger = logging.getLogger(__name__)
 
@@ -95,44 +92,6 @@ async def list_documents(
         # column would be), while keeping every other projected key intact.
         docs.append(ListedDoc(name=title, **row))
     return docs
-
-
-async def find_tasks(
-    notebook: str = "",
-    checked: bool = False,
-    days: Annotated[int, Field(ge=1, le=365)] = 7,
-    limit: Annotated[int, Field(ge=1, le=100)] = 50,
-) -> list[TaskItem]:
-    """[notes] Find task/TODO items across SiYuan notes.
-
-    Searches for task list items (checkbox blocks). Perfect for extracting
-    TODOs from daily notes for export to task managers.
-
-    Returns each task with its parent document title (doc_title) so you
-    don't need a follow-up call to identify which note it belongs to.
-
-    Args:
-        notebook: Optional notebook ID to scope the search. Empty = all notebooks.
-        checked: If True, return completed tasks. If False (default), return open/unchecked tasks.
-        days: Look back this many days (default 7).
-        limit: Max results (default 50, max 100).
-    """
-    subtype_filter = "'t'" if not checked else "'d'"
-    where = f"WHERE b.type = 'i' AND b.subtype = {subtype_filter}"
-    if notebook:
-        where += f" AND b.box = '{_sanitize(notebook)}'"
-    where += f" AND b.updated >= strftime('%Y%m%d%H%M%S', datetime('now', '-{days} days'))"
-
-    stmt = (
-        f"SELECT b.id, b.content, b.box, b.hpath, b.root_id, b.updated, "
-        f"d.content AS doc_title "
-        f"FROM blocks b "
-        f"LEFT JOIN blocks d ON d.id = b.root_id AND d.type = 'd' "
-        f"{where} ORDER BY b.updated DESC LIMIT {limit}"
-    )
-    data = await sy.call("/api/query/sql", stmt=stmt)
-    rows = data if isinstance(data, list) else []
-    return [TaskItem(**row) for row in rows]
 
 
 async def get_backlinks(id: str) -> list[Backlink]:
@@ -337,55 +296,6 @@ async def search_with_context(
         ))
 
     return results
-
-
-async def capture_task(
-    text: str,
-    notebook: str = "",
-) -> CaptureTaskResult:
-    """[notes] Append a new task checkbox to today's daily note.
-
-    This is a high-level convenience tool that combines listing notebooks,
-    creating/opening the daily note, and appending a task — all in one call.
-
-    Args:
-        text: The task text (without checkbox markup — it will be added automatically).
-        notebook: Optional notebook ID. If empty, uses the first open notebook.
-
-    Returns:
-        The daily note document ID and the appended block info.
-    """
-    # Resolve notebook if not provided
-    if not notebook:
-        nb_data = await sy.call("/api/notebook/lsNotebooks")
-        notebooks = nb_data.get("notebooks", []) if nb_data else []
-        open_nbs = [nb for nb in notebooks if not nb.get("closed", False)]
-        if not open_nbs:
-            raise ToolError("No open notebooks found")
-        notebook = open_nbs[0]["id"]
-
-    # Create or open today's daily note
-    daily_id = await sy.call("/api/filetree/createDailyNote", notebook=notebook)
-    if not daily_id:
-        raise ToolError("Failed to create daily note")
-    doc_id = daily_id if isinstance(daily_id, str) else str(daily_id)
-
-    # Append the task
-    task_md = f"* [ ] {text}"
-    result = await sy.call(
-        "/api/block/appendBlock",
-        data=task_md,
-        dataType="markdown",
-        parentID=doc_id,
-    )
-
-    return CaptureTaskResult(
-        ok=True,
-        daily_note_id=doc_id,
-        notebook=notebook,
-        task=text,
-        id=_op_id(result),
-    )
 
 
 async def doc_exists(notebook: str, path: str) -> DocExistsResult:

@@ -1140,27 +1140,3 @@ async def bulk_set_attrs(
                 error=str(exc),
             ))
     return results
-
-
-async def daily_note(notebook: str = "") -> str:
-    """[notes] Create or open today's daily note in a notebook.
-
-    Args:
-        notebook: Notebook ID. If empty, uses the first open notebook.
-
-    Returns:
-        The document ID of today's daily note.
-    """
-    if not notebook:
-        nb_data = await sy.call("/api/notebook/lsNotebooks")
-        notebooks = nb_data.get("notebooks", []) if nb_data else []
-        open_nbs = [nb for nb in notebooks if not nb.get("closed", False)]
-        if not open_nbs:
-            raise ValueError("No open notebooks found. Provide a notebook ID.")
-        notebook = open_nbs[0]["id"]
-
-    data = await sy.call(
-        "/api/filetree/createDailyNote",
-        notebook=notebook,
-    )
-    return data if isinstance(data, str) else str(data)

@@ -460,43 +460,6 @@ async def test_move_block_no_anchor(mock_sy):
         await move_block(id="block1")
 
 
-@pytest.mark.asyncio
-async def test_daily_note(mock_sy):
-    """daily_note returns document ID."""
-    from mcp_siyuan.tools.write import daily_note
-
-    mock_sy.call.return_value = "daily-note-id"
-    result = await daily_note(notebook="nb1")
-    assert result == "daily-note-id"
-    mock_sy.call.assert_called_once_with(
-        "/api/filetree/createDailyNote",
-        notebook="nb1",
-    )
-
-
-@pytest.mark.asyncio
-async def test_daily_note_auto_notebook(mock_sy):
-    """daily_note picks first open notebook when none specified."""
-    from mcp_siyuan.tools.write import daily_note
-
-    calls = []
-    async def mock_call(endpoint, **kwargs):
-        calls.append(endpoint)
-        if endpoint == "/api/notebook/lsNotebooks":
-            return {"notebooks": [
-                {"id": "nb1", "name": "Work", "closed": False},
-                {"id": "nb2", "name": "Archive", "closed": True},
-            ]}
-        elif endpoint == "/api/filetree/createDailyNote":
-            assert kwargs["notebook"] == "nb1"
-            return "daily-auto-id"
-        return None
-
-    mock_sy.call = mock_call
-    result = await daily_note()
-    assert result == "daily-auto-id"
-
-
 # --- bulk operations (CDI-1053) ---
 
 

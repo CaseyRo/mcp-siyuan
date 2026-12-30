@@ -31,9 +31,7 @@ from mcp_siyuan.tools.read import (
     sql_query,
 )
 from mcp_siyuan.tools.smart import (
-    capture_task,
     doc_exists,
-    find_tasks,
     get_backlinks,
     get_block_children,
     get_doc_summary,
@@ -53,7 +51,6 @@ from mcp_siyuan.tools.write import (
     bulk_set_attrs,
     create_document,
     create_notebook,
-    daily_note,
     delete_block,
     delete_doc,
     get_or_create_doc,
@@ -95,15 +92,13 @@ How to pick a tool:
   column legend and block-type codes. Prefer the smart wrappers when they fit:
   `siyuan_search` (full-text; `path`, `notebook` and `updated_since` narrow it),
   `siyuan_search_with_context`, `siyuan_list_documents` (titles, under a `path`),
-  `siyuan_find_tasks`
-  (open/closed checkboxes with parent doc title), `siyuan_get_recent_docs`,
-  `siyuan_get_backlinks`, `siyuan_get_tags` / `siyuan_search_by_tag`,
+  `siyuan_get_recent_docs`, `siyuan_get_backlinks`,
+  `siyuan_get_tags` / `siyuan_search_by_tag`,
   `siyuan_get_document_outline`, `siyuan_get_block_children`.
 - Read content with `siyuan_get_document` (markdown) or `siyuan_get_block` /
   `siyuan_get_block_attrs` (single block).
 - Write idempotently: prefer `siyuan_get_or_create_doc`, `siyuan_upsert_section`
-  and `siyuan_append_to_section` over raw block inserts. `siyuan_capture_task`
-  resolves a notebook + daily note + checkbox in one call. Every write tool takes
+  and `siyuan_append_to_section` over raw block inserts. Every write tool takes
   an optional `idempotency_key` so retries don't duplicate.
 - Destructive ops (`siyuan_remove_notebook`, `siyuan_delete_doc`,
   `siyuan_delete_block`, `siyuan_move_doc`) are annotated destructive — confirm intent.
@@ -194,20 +189,17 @@ _register(set_block_attrs, title="Set block attributes", tags={"write"}, idempot
 _register(move_doc, title="Move document(s)", tags={"write", "destructive"}, destructive=True)
 _register(rename_doc, title="Rename document", tags={"write"}, idempotent=True)
 _register(move_block, title="Move block", tags={"write"})
-_register(daily_note, title="Open today's daily note", tags={"write", "smart"}, idempotent=True)
 _register(bulk_create_documents, title="Bulk create documents", tags={"write"})
 _register(bulk_set_attrs, title="Bulk set block attributes", tags={"write"}, idempotent=True)
 
 # Smart — LLM-ergonomic high-level tools (reads)
 _register(get_recent_docs, title="Recently modified documents", tags={"read", "smart"}, read_only=True, idempotent=True)
 _register(list_documents, title="List documents by title", tags={"read", "smart"}, read_only=True, idempotent=True)
-_register(find_tasks, title="Find tasks / TODOs", tags={"read", "smart"}, read_only=True, idempotent=True)
 _register(get_backlinks, title="Get backlinks", tags={"read", "smart"}, read_only=True, idempotent=True)
 _register(get_tags, title="List tags", tags={"read", "smart"}, read_only=True, idempotent=True)
 _register(search_by_tag, title="Search by tag", tags={"read", "smart"}, read_only=True, idempotent=True)
 _register(get_block_children, title="Get block children tree", tags={"read", "smart"}, read_only=True, idempotent=True)
 _register(search_with_context, title="Search with context", tags={"read", "smart"}, read_only=True, idempotent=True)
-_register(capture_task, title="Capture task to daily note", tags={"write", "smart"})
 _register(get_document_outline, title="Get document outline", tags={"read", "smart"}, read_only=True, idempotent=True)
 _register(doc_exists, title="Document exists?", tags={"read", "smart"}, read_only=True, idempotent=True)
 _register(get_doc_summary, title="Get document summary", tags={"read", "smart"}, read_only=True, idempotent=True)
@@ -325,21 +317,20 @@ async def status_resource() -> dict:
 # --- Prompts: guided multi-step workflows ---------------------------------
 @mcp.prompt(
     name="daily_review",
-    description="Review recent documents and open tasks, then summarize next actions.",
+    description="Review recent documents, then summarize next actions.",
     tags={"workflow"},
 )
-def daily_review_prompt(notebook: str = "", days: int = 7) -> str:
-    """Guided daily review combining get_recent_docs + find_tasks."""
+def daily_review_prompt(notebook: str = "") -> str:
+    """Guided daily review over get_recent_docs."""
     scope = f" in notebook {notebook}" if notebook else " across all notebooks"
     nb_arg = f', notebook="{notebook}"' if notebook else ""
     return (
         f"Run a daily review{scope}.\n\n"
         f"1. Call siyuan_get_recent_docs(limit=10{nb_arg}) to see what was "
         "touched recently.\n"
-        f"2. Call siyuan_find_tasks(checked=False, days={days}{nb_arg}) to list "
-        "open TODOs; each item carries its parent doc_title.\n"
-        "3. Summarize: group open tasks by document, flag anything stale or "
-        "high-priority, and propose a short ordered list of next actions.\n"
+        "2. Read the ones that matter with siyuan_get_document(id=...).\n"
+        "3. Summarize per document, flag anything stale or high-priority, and "
+        "propose a short ordered list of next actions.\n"
         "4. Do NOT modify anything unless the user asks — this is a read-only review."
     )
 
@@ -357,9 +348,8 @@ def process_inbox_prompt(notebook: str, limit: int = 10) -> str:
         f"1. Call siyuan_get_recent_docs(limit={limit}, notebook={nb_quoted}).\n"
         "2. For each document, read it with siyuan_get_document(id=...) and write a "
         "one-line summary.\n"
-        "3. Extract any action items with siyuan_find_tasks or by reading checkboxes; "
-        "for genuinely new actions, propose siyuan_capture_task calls (do not run them "
-        "until the user confirms).\n"
+        "3. List the action items you find, open checkboxes included; do not create "
+        "tasks for them.\n"
         "4. Propose a destination for each doc (keep / file under a project / archive) "
         "and, only on confirmation, use siyuan_move_doc to file it.\n"
         "5. Present the summary as a table: document, summary, open actions, proposed route."

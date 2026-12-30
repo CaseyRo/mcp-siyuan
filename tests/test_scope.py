@@ -66,7 +66,7 @@ class Kernel:
             return {"notebooks": [{"id": OTHER, "name": "SECRET"}, {"id": BOX, "name": "Own"}]}
         if endpoint == "/api/search/fullTextSearchBlock":  # ignores `paths`: the filter must hold alone
             return {"blocks": [{"id": i, "box": b, "content": self.text[i]} for i, b in self.box.items()]}
-        if endpoint in ("/api/filetree/createDocWithMd", "/api/filetree/createDailyNote"):
+        if endpoint == "/api/filetree/createDocWithMd":
             return DOC if p["notebook"] == BOX else XDOC
         block = p.get("id")
         if block is not None and block not in self.box:
@@ -137,8 +137,6 @@ ATTACKS: list[tuple[str, dict]] = [
     ("list_documents", {}),
     ("list_documents", {"notebook": OTHER}),
     ("list_documents", {"path": "/SECRET"}),
-    ("find_tasks", {}),
-    ("find_tasks", {"notebook": OTHER}),
     ("list_conflicts", {"notebook": OTHER}),
     ("list_orphans", {"notebook": OTHER}),
     ("doc_exists", {"notebook": OTHER, "path": "/SECRET"}),
@@ -146,8 +144,6 @@ ATTACKS: list[tuple[str, dict]] = [
     ("create_document", {"notebook": BOX, "path": "/x", "markdown": f"(({XPARA} 'x'))"}),
     ("get_or_create_doc", {"notebook": OTHER, "path": "/SECRET", "markdown": "x", "update_if_exists": True}),
     ("bulk_create_documents", {"documents": [{"notebook": OTHER, "path": "/x"}]}),
-    ("daily_note", {"notebook": OTHER}),
-    ("capture_task", {"text": "x", "notebook": OTHER}),
     ("update_block", {"id": XPARA, "data": "x"}),
     ("update_block", {"id": PARA, "data": f"(({XPARA} 'x'))"}),
     ("update_block", {"id": PARA, "data": "<div></div>", "data_type": "dom"}),
@@ -174,7 +170,7 @@ ATTACKS: list[tuple[str, dict]] = [
 ]
 # These answer with a per-item error or a "no" instead of raising.
 QUIET = {"bulk_create_documents", "bulk_set_attrs", "doc_exists"}
-READS = {t for t, _ in ATTACKS if t.startswith(("get_", "list_", "search", "find_"))} - {"get_or_create_doc"}
+READS = {t for t, _ in ATTACKS if t.startswith(("get_", "list_", "search"))} - {"get_or_create_doc"}
 
 
 @pytest.mark.asyncio

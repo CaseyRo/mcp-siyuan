@@ -79,45 +79,6 @@ async def test_list_documents_rejects_injection(mock_sy):
 
 
 @pytest.mark.asyncio
-async def test_find_tasks_open(mock_sy):
-    """find_tasks returns open tasks with doc_title."""
-    from mcp_siyuan.tools.smart import find_tasks
-
-    mock_sy.call.return_value = [
-        {"id": "t1", "content": "Buy groceries", "box": "nb1", "hpath": "/daily/2026-03-20", "root_id": "r1", "updated": "20260320", "doc_title": "Daily Note"},
-    ]
-    result = await find_tasks()
-    assert len(result) == 1
-    assert result[0].content == "Buy groceries"
-    assert result[0].doc_title == "Daily Note"
-    stmt = mock_sy.call.call_args.kwargs["stmt"]
-    assert "'t'" in stmt  # unchecked subtype
-    assert "doc_title" in stmt  # JOIN for doc title
-
-
-@pytest.mark.asyncio
-async def test_find_tasks_checked(mock_sy):
-    """find_tasks can return completed tasks."""
-    from mcp_siyuan.tools.smart import find_tasks
-
-    mock_sy.call.return_value = []
-    await find_tasks(checked=True)
-    stmt = mock_sy.call.call_args.kwargs["stmt"]
-    assert "'d'" in stmt  # checked subtype
-
-
-@pytest.mark.asyncio
-async def test_find_tasks_scoped_to_notebook(mock_sy):
-    """find_tasks filters by notebook."""
-    from mcp_siyuan.tools.smart import find_tasks
-
-    mock_sy.call.return_value = []
-    await find_tasks(notebook="nb1")
-    stmt = mock_sy.call.call_args.kwargs["stmt"]
-    assert "nb1" in stmt
-
-
-@pytest.mark.asyncio
 async def test_get_backlinks(mock_sy):
     """get_backlinks reads the refs table; kernel 3.9 answers /api/ref/getBacklink with nothing."""
     from mcp_siyuan.tools.smart import get_backlinks
@@ -291,51 +252,6 @@ async def test_search_with_context_no_context(mock_sy):
     assert len(result) == 1
     # With context_blocks=0, no siblings are fetched; context defaults to [].
     assert result[0].context == []
-
-
-@pytest.mark.asyncio
-async def test_capture_task(mock_sy):
-    """capture_task creates daily note and appends task."""
-    from mcp_siyuan.tools.smart import capture_task
-
-    call_count = 0
-    async def mock_call(endpoint, **kwargs):
-        nonlocal call_count
-        call_count += 1
-        if endpoint == "/api/notebook/lsNotebooks":
-            return {"notebooks": [{"id": "nb1", "name": "Work", "closed": False}]}
-        elif endpoint == "/api/filetree/createDailyNote":
-            return "daily-id-123"
-        elif endpoint == "/api/block/appendBlock":
-            assert "* [ ] Buy groceries" in kwargs.get("data", "")
-            return [{"doOperations": [{"action": "insert"}]}]
-        return None
-
-    mock_sy.call = mock_call
-    result = await capture_task(text="Buy groceries")
-    assert result.ok is True
-    assert result.daily_note_id == "daily-id-123"
-    assert result.task == "Buy groceries"
-
-
-@pytest.mark.asyncio
-async def test_capture_task_with_notebook(mock_sy):
-    """capture_task skips notebook lookup when provided."""
-    from mcp_siyuan.tools.smart import capture_task
-
-    calls = []
-    async def mock_call(endpoint, **kwargs):
-        calls.append(endpoint)
-        if endpoint == "/api/filetree/createDailyNote":
-            return "daily-id-456"
-        elif endpoint == "/api/block/appendBlock":
-            return [{"doOperations": [{"action": "insert"}]}]
-        return None
-
-    mock_sy.call = mock_call
-    result = await capture_task(text="Do stuff", notebook="nb2")
-    assert result.ok is True
-    assert "/api/notebook/lsNotebooks" not in calls
 
 
 @pytest.mark.asyncio

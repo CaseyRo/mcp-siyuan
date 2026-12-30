@@ -37,7 +37,6 @@ _BY_ID: dict[str, tuple[set[str], set[str]]] = {
     "/api/filetree/renameDocByID": ({"id"}, {"title"}),
 }
 _IN_NOTEBOOK: dict[str, set[str]] = {
-    "/api/filetree/createDailyNote": {"notebook"},
     "/api/filetree/createDocWithMd": {"notebook", "path", "markdown"},
 }
 
